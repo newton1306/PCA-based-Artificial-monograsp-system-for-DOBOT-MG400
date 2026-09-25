@@ -149,8 +149,7 @@ Each detected object shows:
 ├── homography_matrix.npy                  # Camera-Robot transformation matrix
 ├── esp32_gripper_lidar_v15/
 │   └── esp32_gripper_lidar_v15.ino       # ESP32 firmware
-└── .agent/
-    └── workflows/                         # System workflow diagrams
+└── doc/                                   # System workflow & architecture documentation
 ```
 
 ---
