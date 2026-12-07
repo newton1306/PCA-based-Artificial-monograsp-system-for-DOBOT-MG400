@@ -12,10 +12,19 @@ Autonomous vision-guided pick-and-place system combining **2D RGB Computer Visio
   <img width="720" alt="Dobot MG400 PCA Monograsp System Overview" src="https://github.com/user-attachments/assets/feadc646-2681-4ef3-b11b-fa096047162a" />
 </p>
 
+## Demo
+
+https://github.com/user-attachments/assets/179da8aa-e3a6-4142-b3bb-b2f6fadb9ea3
+
+> [!NOTE]
+> The execution speed in the demonstration video is **intentionally slowed down** with inter-command delays for testing and safety validation. It does not represent the algorithmic latency or the mechanical speed limit of the Dobot MG400.
+
+---
+
 ## Table of Contents
 
-- [Overview](#overview)
 - [Demo](#demo)
+- [Overview](#overview)
 - [Grasp Intelligence](#grasp-intelligence)
 - [Hardware Stack](#hardware-stack)
 - [Repository Structure](#repository-structure)
@@ -32,7 +41,7 @@ Instead of relying on heavy deep-learning grasp or monocular depth models that d
 - **Universal Geometry Handling:** Automatically distinguishes **solid objects** from **donut/ring objects** (with inner holes) and applies a dedicated grasp strategy for each.
 - **Fast, Deterministic Vision:** Uses HSV saturation/darkness thresholding, morphology, and `RETR_CCOMP` contour hierarchy without requiring YOLO or GPU inference (~15–25 ms per frame).
 - **Real Millimeter Z-Sensing:** Uses a gripper-mounted **Benewake TF-Luna LIDAR** (100-sample median) for lighting-independent Z-height estimation.
-- **Collision-Safe Motion:** Approches and lifts vertically through a safe clearance plane (`Z_SAFE = 150 mm`) before descending to the computed grasp depth.
+- **Collision-Safe Motion:** Approaches and lifts vertically through a safe clearance plane (`Z_SAFE = 150 mm`) before descending to the computed grasp depth.
 - **Hands-Free State Machine:** Runs an automated `IDLE -> DETECTED (4s stability) -> COUNTDOWN (3s) -> PICKING -> COOLDOWN (3s)` loop with live OpenCV progress-ring feedback and manual toggle (`A`).
 
 ```mermaid
@@ -46,17 +55,6 @@ flowchart LR
     TF --> RC
     Z --> RC
 ```
-
----
-
-## Demo
-
-Watch the autonomous pick-and-place demonstration on GitHub:
-
-- [Demo Video: Autonomous Solid & Donut Object Picking](https://github.com/user-attachments/assets/179da8aa-e3a6-4142-b3bb-b2f6fadb9ea3)
-
-> [!NOTE]
-> The execution speed in the demonstration video is **intentionally slowed down** with inter-command delays for testing and safety validation. It does not represent the algorithmic latency or the mechanical speed limit of the Dobot MG400.
 
 ---
 
