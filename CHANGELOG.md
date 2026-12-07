@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [v2.0.0] - 2026-12-07
 
 ### Added
+- `LICENSE` (MIT License) for open-source distribution.
 - `CHANGELOG.md` documenting repository release milestones.
 - Cross-document navigation bars and a centralized Documentation Hub in `README.md`.
 

@@ -3,6 +3,7 @@
 Autonomous vision-guided pick-and-place system combining **2D RGB Computer Vision (HSV + Morphology + PCA/Radial Grasp Planning)**, **TF-Luna Time-of-Flight LIDAR height sensing**, and a **Dobot MG400** 4-axis robot arm with an ESP32-controlled servo gripper.
 
 [![Release](https://img.shields.io/github/v/release/newton1306/PCA-based-Artificial-monograsp-system-for-DOBOT-MG400?label=Release&color=blue)](https://github.com/newton1306/PCA-based-Artificial-monograsp-system-for-DOBOT-MG400/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Robot](https://img.shields.io/badge/Robot-Dobot%20MG400-informational)](https://www.dobot-robots.com/products/desktop-four-axis/mg400.html)
 [![Vision](https://img.shields.io/badge/Vision-OpenCV%20%2B%20PCA-success)](doc/02-computer-vision-pipeline.md)
 [![Sensor](https://img.shields.io/badge/Sensor-TF--Luna%20LIDAR-orange)](doc/00-hardware-architecture.md)
@@ -31,6 +32,7 @@ https://github.com/user-attachments/assets/179da8aa-e3a6-4142-b3bb-b2f6fadb9ea3
 - [Quick Start](#quick-start)
 - [Troubleshooting](#troubleshooting)
 - [Documentation Hub](#documentation-hub)
+- [License](#license)
 
 ---
 
@@ -94,6 +96,7 @@ Full wiring tables, pinouts, and mechanical offsets are documented in [Hardware 
 | [`PCA_explained.md`](PCA_explained.md) | Mathematical and visual explanation of PCA for robotic grasping |
 | [`problem_timeline.md`](problem_timeline.md) | Engineering evolution log: from deep learning to PCA + LIDAR |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history (`v1.0.0`, `v2.0.0`) |
+| [`LICENSE`](LICENSE) | MIT License |
 
 ---
 
@@ -156,3 +159,9 @@ Open and execute all cells in [`15_use_this_auto_pick_v15.ipynb`](15_use_this_au
 | [PCA Explained](PCA_explained.md) | Intuitive and mathematical walkthrough of PCA for robotic grasping |
 | [Development Evolution](problem_timeline.md) | Engineering journey from Deep Learning (Grasp/Depth AI) to PCA + LIDAR |
 | [Changelog](CHANGELOG.md) | Version history and release notes (`v1.0.0` to `v2.0.0`) |
+
+---
+
+## License
+
+This project is licensed under the **MIT License** — see [`LICENSE`](LICENSE) for full details.
