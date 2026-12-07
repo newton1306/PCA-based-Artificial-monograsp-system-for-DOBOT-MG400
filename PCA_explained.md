@@ -1,390 +1,144 @@
-# 📊 PCA (Principal Component Analysis) อธิบายแบบเข้าใจง่าย
+# Principal Component Analysis (PCA) for Robotic Grasping
 
-## สำหรับใช้ในระบบ Robotic Grasping
+> [Home](README.md) | [Grasp Planning](doc/03-grasp-planning.md) | [Development Evolution](problem_timeline.md)
 
----
-
-## 🎯 PCA คืออะไร?
-
-**PCA (Principal Component Analysis)** หรือ **การวิเคราะห์องค์ประกอบหลัก** คือเทคนิคทางคณิตศาสตร์ที่ใช้หา **แกนหลัก** ของข้อมูล
-
-> **พูดง่ายๆ:** PCA หา "ทิศทางที่ข้อมูลกระจายตัวมากที่สุด"
+An intuitive and mathematical guide to how **Principal Component Analysis (PCA)** determines optimal gripper orientation and opening width from 2D object contours without neural-network training.
 
 ---
 
-## 🖼️ เปรียบเทียบให้เห็นภาพ
+## What Is PCA?
 
-### ลองนึกภาพ: ปากกาวางบนโต๊ะ
+**Principal Component Analysis (PCA)** is a linear algebra technique that finds the orthogonal axes along which a set of points exhibits maximum and minimum spatial variance.
 
+For robotic grasping from an overhead camera, PCA identifies two perpendicular axes from an object's 2D contour points:
+
+- **Major Axis (Eigenvector 1):** Direction of maximum object elongation (longest span).
+- **Minor Axis (Eigenvector 2):** Direction perpendicular to the major axis (narrowest span).
+
+---
+
+## Intuition: Grasping a Pen on a Table
+
+When a human picks up an elongated object such as a pen or rectangular block, they instinctively place their fingers **across the narrow dimension** (perpendicular to the length) rather than trying to span the full length:
+
+```mermaid
+flowchart LR
+    P["Contour Points (x, y)"] --> C["Center at Mean (cx, cy)"]
+    C --> COV["2x2 Covariance Matrix"]
+    COV --> EIG["Eigendecomposition"]
+    EIG --> V1["Major Axis (max variance)"]
+    EIG --> V2["Minor Axis (min variance)"]
+    V1 --> ANG["Grasp Angle = angle(Major) + 90 deg"]
+    V2 --> WID["Grip Width = span along Minor Axis"]
 ```
-     ปากกา (มองจากบน)
-     
-     ━━━━━━━━━━━━━━━━━━━━
-     
-     แกนยาว ←──────────────→ (ข้อมูลกระจายมาก)
-     
-     แกนสั้น ↑ (ข้อมูลกระจายน้อย)
-             ↓
-```
 
-**PCA จะบอกเราว่า:**
-- **แกนยาว (Major Axis)** = ทิศทางที่วัตถุยาวที่สุด
-- **แกนสั้น (Minor Axis)** = ทิศทางที่วัตถุสั้นที่สุด (ตั้งฉากกับแกนยาว)
+- **Grasp Orientation:** Parallel to the **Minor Axis** (perpendicular to the Major Axis), so the two gripper jaws close across the narrowest stable cross-section.
+- **Grip Width:** Distance between the minimum and maximum contour projections onto the Minor Axis.
 
 ---
 
-## 🔬 หลักการทำงานของ PCA
+## Step-by-Step Algorithm
 
-### ขั้นตอนที่ 1: เก็บจุดข้อมูล
+### 1. Extract Contour Points
 
-สำหรับ Robotic Grasping เราใช้ **contour points** (จุดขอบของวัตถุ)
+Collect the $(x, y)$ boundary points from the object's convex hull contour (`N x 2` float64 array):
 
 ```python
-# จุดขอบของวัตถุ (x, y)
-points = [
-    (10, 50), (15, 51), (20, 50), (25, 49),
-    (30, 50), (35, 51), (40, 50), (45, 49),
-    ...
-]
+pts = contour.reshape(-1, 2).astype(np.float64)
 ```
 
-```
-     วัตถุ (ปากกา)
-     
-     • • • • • • • • • • • •
-     •                     •
-     • • • • • • • • • • • •
-     
-     จุด • คือ contour points
-```
+### 2. Compute Centroid & Mean-Center
 
----
-
-### ขั้นตอนที่ 2: หาจุดศูนย์กลาง (Mean)
+Shift the coordinate origin to the object's centroid $(\bar{x}, \bar{y})$:
 
 ```python
-mean_x = average(all x values)
-mean_y = average(all y values)
-center = (mean_x, mean_y)
+mean = np.mean(pts, axis=0)
+pts_centered = pts - mean
 ```
 
-```
-     • • • • • • • • • • • •
-     •          ⊕          •   ← ⊕ = จุดศูนย์กลาง (centroid)
-     • • • • • • • • • • • •
-```
+### 3. Compute the $2 \times 2$ Covariance Matrix
 
----
-
-### ขั้นตอนที่ 3: เลื่อนจุดให้ศูนย์กลางอยู่ที่ (0, 0)
-
-```python
-centered_points = points - center
-```
-
-```
-                    ↑ Y
-                    │
-     • • • • • • • •│• • • • •
-     •              ⊕              •   ← ศูนย์กลางอยู่ที่ origin (0,0)
-     • • • • • • • •│• • • • •
-     ───────────────┼───────────────→ X
-                    │
-```
-
----
-
-### ขั้นตอนที่ 4: คำนวณ Covariance Matrix
-
-**Covariance** บอกว่า X กับ Y เปลี่ยนแปลงไปด้วยกันอย่างไร
-
-```python
-# Covariance Matrix (2x2)
-cov = np.cov(centered_points.T)
-
-# ผลลัพธ์:
-# [[var(x),    cov(x,y)]
-#  [cov(x,y),  var(y)  ]]
-```
-
-| ค่า | ความหมาย |
-|-----|----------|
-| **var(x)** | ข้อมูลกระจายในแนว X มากแค่ไหน |
-| **var(y)** | ข้อมูลกระจายในแนว Y มากแค่ไหน |
-| **cov(x,y)** | X กับ Y มีความสัมพันธ์กันอย่างไร |
-
----
-
-### ขั้นตอนที่ 5: หา Eigenvectors และ Eigenvalues
-
-**นี่คือหัวใจของ PCA!**
-
-```python
-eigenvalues, eigenvectors = np.linalg.eig(cov)
-```
-
-| คำ | ความหมาย |
-|-----|----------|
-| **Eigenvector** | **ทิศทาง** ของแกนหลัก |
-| **Eigenvalue** | **ความสำคัญ** ของแกนนั้น (ข้อมูลกระจายมากแค่ไหน) |
-
-```
-                    ↑ Y
-                    │
-                    │   ↗ Eigenvector 1 (Major Axis)
-                    │  ╱   eigenvalue สูง = กระจายมาก
-     • • • • • • • •│╱• • • • •
-     •              ⊕──────────────→ Eigenvector 2 (Minor Axis)
-     • • • • • • • •│• • • • •       eigenvalue ต่ำ = กระจายน้อย
-     ───────────────┼───────────────→ X
-                    │
-```
-
----
-
-### ขั้นตอนที่ 6: เรียงลำดับตาม Eigenvalue
-
-```python
-# เรียงจากมากไปน้อย
-idx = np.argsort(eigenvalues)[::-1]
-
-major_axis = eigenvectors[:, idx[0]]  # แกนที่กระจายมากสุด (แกนยาว)
-minor_axis = eigenvectors[:, idx[1]]  # แกนที่กระจายน้อยสุด (แกนสั้น)
-```
-
----
-
-## 🤖 การนำ PCA มาใช้กับ Robotic Grasping
-
-### แนวคิดหลัก
-
-> **"หยิบวัตถุจากด้านสั้น ตั้งฉากกับด้านยาว"**
-
-เหมือนกับที่มนุษย์ใช้สัญชาตญาณ:
-- ปากกา → หยิบขวาง (ไม่ใช่หยิบตามยาว)
-- กล่องยาว → หยิบด้านแคบ
-
----
-
-### Code สำหรับ Grasp Selection
-
-```python
-import numpy as np
-import cv2
-
-def pca_grasp_analysis(contour):
-    """
-    วิเคราะห์ contour ด้วย PCA เพื่อหาจุดจับที่ดีที่สุด
-    """
-    # Step 1: แปลง contour เป็น array ของจุด
-    pts = contour.reshape(-1, 2).astype(np.float64)
-    
-    # Step 2: หาจุดศูนย์กลาง
-    center = np.mean(pts, axis=0)
-    
-    # Step 3: เลื่อนจุดให้ศูนย์กลางอยู่ที่ origin
-    pts_centered = pts - center
-    
-    # Step 4: คำนวณ Covariance Matrix
-    cov = np.cov(pts_centered.T)
-    
-    # Step 5: หา Eigenvalues และ Eigenvectors
-    eigenvalues, eigenvectors = np.linalg.eig(cov)
-    
-    # Step 6: เรียงลำดับ (มากไปน้อย)
-    idx = np.argsort(eigenvalues)[::-1]
-    
-    major_axis = eigenvectors[:, idx[0]]  # แกนยาว
-    minor_axis = eigenvectors[:, idx[1]]  # แกนสั้น
-    
-    # Step 7: คำนวณมุม grasp (ตั้งฉากกับแกนยาว = ขนานกับแกนสั้น)
-    major_angle = np.degrees(np.arctan2(major_axis[1], major_axis[0]))
-    grasp_angle = major_angle + 90  # ตั้งฉาก!
-    
-    # Step 8: คำนวณความกว้าง grasp (ตามแกนสั้น)
-    projections = np.dot(pts_centered, minor_axis)
-    grasp_width = np.max(projections) - np.min(projections)
-    
-    return {
-        'center': center,
-        'grasp_angle': grasp_angle,
-        'grasp_width': grasp_width,
-        'major_axis': major_axis,
-        'minor_axis': minor_axis
-    }
-```
-
----
-
-### ตัวอย่างผลลัพธ์
-
-```
-    ปากกา (มองจากบน)
-    
-    ━━━━━━━━━━━━━━━━━━━━━
-    ←── major axis ──→  (eigenvalue สูง)
-             
-             │
-             │ minor axis (eigenvalue ต่ำ)
-             ↓
-    
-    Grasp angle = ตั้งฉากกับ major axis
-                = ขนานกับ minor axis
-                = หยิบขวาง! ✅
-```
-
----
-
-## 📐 สูตรคณิตศาสตร์
-
-### Covariance Matrix (2D)
+The covariance matrix captures spread along $X$, spread along $Y$, and how $X$ and $Y$ vary together:
 
 $$
-\text{Cov} = \begin{bmatrix} 
-\text{var}(X) & \text{cov}(X,Y) \\
-\text{cov}(X,Y) & \text{var}(Y)
+\text{Cov} = \begin{bmatrix}
+\text{var}(X) & \text{cov}(X, Y) \\
+\text{cov}(X, Y) & \text{var}(Y)
 \end{bmatrix}
 $$
 
-โดยที่:
-- $\text{var}(X) = \frac{1}{n} \sum_{i=1}^{n} (x_i - \bar{x})^2$
-- $\text{cov}(X,Y) = \frac{1}{n} \sum_{i=1}^{n} (x_i - \bar{x})(y_i - \bar{y})$
+where:
 
-### Eigenvalue Equation
+$$
+\text{var}(X) = \frac{1}{n - 1} \sum_{i=1}^{n} (x_i - \bar{x})^2, \quad
+\text{cov}(X, Y) = \frac{1}{n - 1} \sum_{i=1}^{n} (x_i - \bar{x})(y_i - \bar{y})
+$$
+
+```python
+cov = np.cov(pts_centered.T)
+```
+
+### 4. Solve for Eigenvalues and Eigenvectors
+
+Solve the eigenvalue equation:
 
 $$
 \text{Cov} \cdot \vec{v} = \lambda \cdot \vec{v}
 $$
 
-โดยที่:
-- $\vec{v}$ = Eigenvector (ทิศทางของแกน)
-- $\lambda$ = Eigenvalue (ความสำคัญของแกน)
+- $\vec{v}$ (**Eigenvector**): Unit direction vector of a principal axis.
+- $\lambda$ (**Eigenvalue**): Variance magnitude along that axis.
 
----
-
-## 🖼️ การแสดงผล PCA บน Frame
+Sort eigenvalues in descending order ($\lambda_1 \ge \lambda_2$) to assign `major` ($\vec{v}_1$) and `minor` ($\vec{v}_2$):
 
 ```python
-def draw_pca_axes(frame, center, major_axis, minor_axis, scale=50):
-    """
-    วาดแกน PCA บน frame
-    """
-    cx, cy = int(center[0]), int(center[1])
-    
-    # วาดแกนยาว (สีแดง)
-    end_major = (int(cx + major_axis[0] * scale), 
-                 int(cy + major_axis[1] * scale))
-    cv2.line(frame, (cx, cy), end_major, (0, 0, 255), 2)
-    cv2.putText(frame, "Major", end_major, 
-                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 1)
-    
-    # วาดแกนสั้น (สีเขียว) - นี่คือทิศทาง grasp!
-    end_minor = (int(cx + minor_axis[0] * scale), 
-                 int(cy + minor_axis[1] * scale))
-    cv2.line(frame, (cx, cy), end_minor, (0, 255, 0), 2)
-    cv2.putText(frame, "Grasp", end_minor, 
-                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
-    
-    # วาดจุดศูนย์กลาง
-    cv2.circle(frame, (cx, cy), 5, (255, 0, 0), -1)
-    
-    return frame
+eigenvalues, eigenvectors = np.linalg.eig(cov)
+idx = np.argsort(eigenvalues)[::-1]
+eigenvectors = eigenvectors[:, idx]
+
+major = eigenvectors[:, 0]  # Longest span
+minor = eigenvectors[:, 1]  # Narrowest span
 ```
 
-**ผลลัพธ์บนหน้าจอ:**
+### 5. Derive Grasp Angle & Opening Width
 
-```
-    ┌──────────────────────────────┐
-    │                              │
-    │       ━━━━━━━━━━━━━          │
-    │       ┃     ⊕→ Grasp        │
-    │       ━━━━━━┃━━━━━           │
-    │             ↓                │
-    │           Major              │
-    │                              │
-    └──────────────────────────────┘
-    
-    ⊕ = จุดศูนย์กลาง
-    → = ทิศทาง Grasp (แกนสั้น)
-    ↓ = แกนยาว (Major)
+Project the centered points onto `minor` to measure the object's grasp width in millimeters (`PIXELS_PER_MM`), and rotate `90` degrees from the major axis so the gripper jaws close across the minor axis:
+
+```python
+angle = np.degrees(np.arctan2(major[1], major[0]))
+grasp_angle = normalize_angle(angle + 90)  # Normalized to [-90, 90] deg
+
+proj = np.dot(pts_centered, minor)
+width_mm = (np.max(proj) - np.min(proj)) / pixels_per_mm
 ```
 
 ---
 
-## 📊 เปรียบเทียบ PCA vs วิธีอื่น
+## Comparison with Alternative Grasp Methods
 
-| วิธี | ข้อดี | ข้อเสีย |
-|------|-------|--------|
-| **Bounding Box** | ง่าย | ไม่รู้ orientation ของวัตถุ |
-| **Min Area Rect** | รู้มุม | อาจผิดถ้าวัตถุไม่เป็นสี่เหลี่ยม |
-| **PCA** ✅ | แม่นยำ, รู้แกนจริงของวัตถุ | ต้องมี contour ดี |
-| **Deep Learning** | ฉลาด | ต้อง train, ช้า, ใช้ GPU |
-
----
-
-## 🎯 ทำไม PCA เหมาะกับ Robotic Grasping?
-
-### 1. ตรงกับ Intuition ของมนุษย์
-
-```
-มนุษย์หยิบปากกา    →  หยิบขวาง (ด้านสั้น)
-PCA บอก           →  Grasp angle = ตั้งฉากกับแกนยาว = หยิบขวาง ✅
-```
-
-### 2. ไม่ต้อง Training
-
-```
-Deep Learning: ต้อง train กับ dataset หลายพันภาพ
-PCA: คำนวณจากรูปร่างวัตถุโดยตรง ไม่ต้อง train
-```
-
-### 3. เร็วมาก
-
-```
-Deep Learning: ~50-100ms (ถ้าไม่มี GPU อาจถึง 1-2 วินาที)
-PCA: ~1-2ms
-```
-
-### 4. Deterministic (ได้ผลเหมือนกันทุกครั้ง)
-
-```
-Deep Learning: อาจได้ผลต่างกันเล็กน้อยในแต่ละครั้ง
-PCA: วัตถุเดิม = ผลเดิมเสมอ
-```
+| Method | Strengths | Limitations | Role in This Project |
+| :--- | :--- | :--- | :--- |
+| **Axis-Aligned Bounding Box** | Trivial to compute | Ignores object rotation angle | Unused |
+| **Minimum-Area Rectangle (`minAreaRect`)** | Provides box angle and dimensions | Sensitive to asymmetric protrusions on non-rectangular shapes | Fallback when contour has `< 5` points or width exceeds `54 mm` |
+| **PCA (This System)** | Deterministic, `~1-2 ms` CPU time, no training data, captures true mass distribution | Undefined orientation on perfect circles; inappropriate for hollow rings | Primary strategy for all solid objects |
+| **Deep Learning Grasp Models** | Generalizes across complex clutter when domain-matched | Requires GPU/training; fragile under camera/gripper domain mismatch | Replaced after Phase 1 trials (see [Development Evolution](problem_timeline.md)) |
 
 ---
 
-## ⚠️ ข้อจำกัดของ PCA
+## Known Limitations & Mitigations
 
-| ข้อจำกัด | วิธีแก้ |
-|----------|--------|
-| **วัตถุกลม** ไม่มีแกนชัดเจน | ใช้มุมใดก็ได้ (หรือ default 0°) |
-| **วัตถุโดนัท** | ใช้ Donut Detection แยก |
-| **Contour ไม่ดี** (แสง/เงา) | ปรับ threshold, ใช้ morphology |
-| **วัตถุซ้อนกัน** | แยก contour ก่อน |
-
----
-
-## 📝 สรุป
-
-| หัวข้อ | สรุป |
-|--------|------|
-| **PCA คืออะไร** | เทคนิคหาแกนหลักของข้อมูล |
-| **ใช้ทำอะไร** | หาทิศทางยาว-สั้นของวัตถุ |
-| **Grasp angle** | ตั้งฉากกับแกนยาว (หยิบด้านสั้น) |
-| **ข้อดี** | เร็ว, แม่นยำ, ไม่ต้อง train |
-| **ข้อจำกัด** | ใช้ไม่ได้กับวัตถุกลม/โดนัท |
+| Limitation | Cause | Mitigation in This System |
+| :--- | :--- | :--- |
+| **Circular Solid Objects** | $\lambda_1 \approx \lambda_2$, so axis direction is arbitrary | Symmetry means any angle yields an equivalent valid grasp |
+| **Donut / Hollow Rings** | PCA treats the ring as a solid disc spanning the outer diameter | Handled separately by **Donut Detection + Radial Edge Grasping** (see [Grasp Planning](doc/03-grasp-planning.md)) |
+| **Noisy Contours** | Glare, shadows, or reflections distort boundary points | Mitigated with `5x5` morphological opening/closing and `cv2.convexHull()` |
+| **Overlapping Objects** | Merged contours shift centroid and principal axes | Ensure physical separation between objects in the workspace |
 
 ---
 
-## 🔗 อ้างอิง
+## References
 
 - [Wikipedia: Principal Component Analysis](https://en.wikipedia.org/wiki/Principal_component_analysis)
 - [OpenCV: Contour Features](https://docs.opencv.org/4.x/dd/d49/tutorial_py_contour_features.html)
-- NumPy: `np.linalg.eig()`, `np.cov()`
-
----
-
-**Document Version:** 1.0  
-**Created:** December 2024  
-**Topic:** PCA for Robotic Grasping
+- [NumPy Linear Algebra (`np.linalg.eig`, `np.cov`)](https://numpy.org/doc/stable/reference/routines.linalg.html)
+- [Project Grasp Planner Implementation Details](doc/03-grasp-planning.md)

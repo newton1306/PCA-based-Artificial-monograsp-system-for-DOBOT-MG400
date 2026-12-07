@@ -1,291 +1,91 @@
-# 🚀 วิวัฒนาการระบบ Robotic Grasping
+# Engineering Evolution: From Deep Learning to PCA + LIDAR
 
-## จากปัญหาสู่ทางออก: เส้นทางการพัฒนาจาก AI สู่ LIDAR
+> [Home](README.md) | [System Overview](doc/00-system-overview.md) | [PCA Explained](PCA_explained.md)
+
+This document chronicles the iterative engineering decisions made during the development of the Dobot MG400 autonomous grasping system, explaining why classical geometry (**PCA + Radial Edge**) and physical sensing (**TF-Luna LIDAR**) outperformed end-to-end neural approaches in this hardware setup.
 
 ---
 
-## โครงสร้างการพัฒนา
+## Development Roadmap Summary
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    DEVELOPMENT ROADMAP                          │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   PHASE 1: หาวิธี GRASP ที่ดีที่สุด                              │
-│   ├── [v1] Grasp AI → ❌ ไม่แม่น                                │
-│   ├── [v2] PCA Grasp → ✅ ดีมาก!                                │
-│   └── [v3] PCA + Donut → ✅ ครอบคลุมทุกรูปทรง                   │
-│                                                                 │
-│   ─────────────────────────────────────────────────             │
-│                                                                 │
-│   PHASE 2: หาวิธีวัด DEPTH ที่ดีที่สุด                           │
-│   ├── [v4] Depth AI → ❌ ไม่เสถียร                              │
-│   └── [v5] LIDAR → ✅ แม่นยำมาก!                                │
-│                                                                 │
-│   ─────────────────────────────────────────────────             │
-│                                                                 │
-│   FINAL: ผนวกรวมระบบ                                            │
-│   └── PCA + Donut + LIDAR → ✅ ระบบสมบูรณ์                      │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+    START["Project Start"] --> P1["Phase 1: Grasp Pose Selection"]
+    P1 --> V1["v1: Grasp AI (Deep Learning)"]
+    V1 -->|"Failed: camera/gripper domain mismatch"| V2["v2: PCA Grasp"]
+    V2 -->|"Success on solid objects"| V3["v3: PCA + Donut Radial Detection"]
+    V3 -->|"Phase 1 Complete"| P2["Phase 2: Z-Height Estimation"]
+    P2 --> V4["v4: Monocular Depth AI (Depth Anything V2)"]
+    V4 -->|"Failed: lighting drift and scale ambiguity"| V5["v5: TF-Luna ToF LIDAR"]
+    V5 -->|"Phase 2 Complete"| FINAL["Production Pipeline: PCA + Donut + TF-Luna LIDAR"]
 ```
 
----
-
-## 📊 ตารางสรุปไทม์ไลน์
-
-| Phase | Version | ระบบที่ใช้ | ปัญหาที่เจอ | ผลลัพธ์ |
-|:-----:|:-------:|:----------|:-----------|:--------|
-| **1** | v1 | Grasp AI (Deep Learning) | มุมกล้องไม่ตรง Dataset, Gripper ไม่เหมาะ, จุดจับคลาดเคลื่อนสูง | ❌ ล้มเหลว |
-| **1** | v2 | **PCA Grasp** | - | ✅ สำเร็จ! เลือกจุดจับได้ดีมาก |
-| **1** | v3 | PCA + **Donut Detection** | วัตถุโดนัทต้องคีบที่ขอบ | ✅ ครอบคลุมทุกรูปทรง |
-| | | **🎯 สรุป Phase 1: PCA + Donut คือระบบ Grasp ที่ดีที่สุด** | | |
-| **2** | v4 | Depth AI (Depth Anything) | แสงมีผลมาก, Calibrate ยาก, ค่าไม่คงที่ | ❌ ล้มเหลว |
-| **2** | v5 | **LIDAR (TF-Luna)** | - | ✅ สำเร็จ! วัดความสูงแม่นยำ |
-| | | **🎯 สรุป Phase 2: LIDAR คือระบบวัดความสูงที่ดีที่สุด** | | |
-| **Final** | v6 | **PCA + Donut + LIDAR** | - | ✅ ระบบสมบูรณ์ |
+| Phase | Iteration | Approach Evaluated | Observed Bottleneck / Failure Mode | Outcome |
+| :---: | :---: | :--- | :--- | :--- |
+| **Phase 1** | v1 | **Grasp AI** (Deep Learning) | Trained on top-down datasets and large parallel-jaw grippers; mismatched camera perspective and compact servo gripper caused invalid grasp poses | **Rejected** |
+| **Phase 1** | v2 | **PCA Grasp** | None on solid geometries; fast (`~1-2 ms`) and deterministic | **Adopted** |
+| **Phase 1** | v3 | **PCA + Donut Radial Detection** | Pure PCA attempted to span the full outer diameter of hollow rings instead of gripping the rim | **Adopted (Final Grasp Planner)** |
+| **Phase 2** | v4 | **Depth Anything V2** (Monocular AI) | Relative depth only; extreme sensitivity to ambient lighting changes; unstable Z scale across workspace | **Rejected** |
+| **Phase 2** | v5 | **TF-Luna ToF LIDAR** | Physical mounting offset required X/Y and Z calibration | **Adopted (Final Z Sensor)** |
+| **Final** | v15 | **PCA + Donut + TF-Luna + State Machine** | Complete autonomous pick-and-place with safe vertical approach (`Z_SAFE = 150 mm`) | **Production System** |
 
 ---
 
-# 📝 รายละเอียดการพัฒนา
+## Phase 1: Solving Grasp Pose Selection (2D XY + Angle)
+
+Initially, the project separated XY/angle selection from depth estimation to isolate and solve one problem at a time.
+
+### v1 — Deep Learning Grasp Prediction (Rejected)
+
+Using models pre-trained on standard benchmarks (such as the Cornell Grasping Dataset) revealed severe domain mismatch issues when deployed on our physical workstation:
+
+| Issue | Impact on Dobot MG400 Setup |
+| :--- | :--- |
+| **Viewpoint Mismatch** | Benchmark datasets assume strict orthographic top-down cameras; slight camera tilt skewed predictions |
+| **Gripper Geometry Mismatch** | Models assumed wide industrial parallel jaws, whereas our custom servo gripper has a `54 mm` max opening |
+| **Erratic Outputs** | Predicted grasp rectangles occasionally pointed into empty space or at unstable angles |
+
+### v2 — Principal Component Analysis (Adopted)
+
+Replacing learned grasp prediction with analytical **PCA** on object contours immediately aligned with human intuition:
+
+- Elongated objects (pens, rectangular blocks) are automatically gripped across their **minor (narrow) axis**.
+- Inference is deterministic and executes in `~1-2 ms` on CPU without GPU acceleration or dataset collection.
+
+### v3 — Adding Donut / Ring Edge Grasping (Adopted)
+
+Testing hollow circular objects (donuts, rings, washers) exposed an edge case: PCA saw the outer boundary as a near-circle and tried to open across the entire diameter, often exceeding the `54 mm` gripper stroke.
+
+**Solution:** Use `cv2.RETR_CCOMP` contour hierarchy to compute `hole_ratio = hole_area / outer_area` and `circularity`. When a hollow ring is detected (`0.1 <= hole_ratio <= 0.7`, `circularity >= 0.5`), the planner switches to **Radial Edge Grasping**, generating 4 candidate grip points (`0`, `90`, `180`, `270` deg) centered on the ring wall thickness.
 
 ---
 
-## PHASE 1: การหาวิธี Grasp ที่ดีที่สุด
+## Phase 2: Solving Z-Height Estimation (Depth)
 
-> ในขั้นตอนแรกของการพัฒนา เราโฟกัสที่ปัญหาเดียวก่อน นั่นคือ **"จะเลือกจุดหยิบอย่างไรให้แม่นยำ?"** โดยยังไม่ไปยุ่งกับเรื่องความสูงหรือ Depth ใดๆ
+Once XY coordinates and gripper rotation were reliable, the next challenge was determining the exact descent depth (`z_grasp`) without crashing into the table or missing thin objects.
 
----
+### v4 — Monocular Depth Estimation via Depth Anything V2 (Rejected)
 
-### 🔴 [v1] เริ่มต้นด้วย Grasp AI
+| Limitation | Real-World Failure |
+| :--- | :--- |
+| **Relative, Not Metric** | Neural depth maps output unitless relative disparities rather than true millimeters |
+| **Lighting Sensitivity** | Morning calibration yielded acceptable picks, but afternoon lighting shifts introduced `+/-15 mm` Z error |
+| **Scale Ambiguity** | Small nearby objects and larger distant objects produced inconsistent `DEPTH_Z_SCALE` factors |
+| **Run-to-Run Variance** | Slight frame-to-frame depth noise made thin-object grasping unreliable |
 
-> เราเริ่มต้นด้วยการใช้ **Grasp AI** ซึ่งเป็น Deep Learning Model ที่เทรนมาจาก Dataset มาตรฐาน เช่น Cornell Grasping Dataset โดยหวังว่าจะได้ระบบที่ฉลาดและแม่นยำ
->
-> **แต่เมื่อทดลองใช้จริง พบปัญหาใหญ่:**
->
-> | ปัญหา | รายละเอียด |
-> |-------|------------|
-> | **มุมกล้องไม่ตรง** | Dataset เทรนจากมุม top-down แต่ setup ของเราต่างออกไป |
-> | **Gripper ไม่เหมาะ** | โมเดลเทรนมาสำหรับ parallel-jaw gripper ขนาดใหญ่ แต่ของเราเป็น servo gripper เล็ก |
-> | **จุดจับคลาดเคลื่อนมาก** | โมเดลแนะนำจุดจับที่ไม่สมเหตุสมผล บางครั้งชี้ไปกลางอากาศ หรือชี้ผิดมุมโดยสิ้นเชิง |
->
-> **ข้อสรุป:** Grasp AI ใช้ไม่ได้กับ setup ของเรา → ต้องหาวิธีอื่น
+### v5 — Benewake TF-Luna Time-of-Flight LIDAR (Adopted)
 
----
+Mounting a **TF-Luna infrared ToF LIDAR** directly onto the gripper assembly via ESP32 UART eliminated lighting dependence and scale guesswork:
 
-### 🟢 [v2] เปลี่ยนมาใช้ PCA Grasp
-
-> เมื่อ AI ไม่ตอบโจทย์ เราจึงลองใช้วิธีทางคณิตศาสตร์แทน นั่นคือ **PCA (Principal Component Analysis)** ซึ่งวิเคราะห์รูปร่างของวัตถุเพื่อหาแกนหลักและแกนรอง
->
-> **ผลการทดลองน่าประหลาดใจมาก:**
->
-> - PCA หา **แกนยาว** และ **แกนสั้น** ของวัตถุได้อัตโนมัติ
-> - ระบบเลือก **คีบจากด้านสั้น** (ตั้งฉากกับแกนยาว)
-> - นี่คือวิธีเดียวกับที่ **มนุษย์ใช้สัญชาตญาณเลือก!**
->
-> **ตัวอย่าง:**
-> - ปากกา (ยาว) → คีบขวาง ✅
-> - กล่องสี่เหลี่ยมผืนผ้า → คีบด้านแคบ ✅
-> - วัตถุกลม → คีบผ่านจุดศูนย์กลาง ✅
->
-> **ข้อสรุป:** PCA เลือกจุดจับได้ดีมาก ตรงกับ sense ของมนุษย์
+- Measures **absolute distance in millimeters** using an internal IR emitter, largely immune to ambient room lighting.
+- Sampling `100` readings and taking the median (`np.median`) provides stable, repeatable Z measurements.
+- Combined with calibrated `LIDAR_PHYSICAL_OFFSET`, `LIDAR_CORRECTION`, and `HEIGHT_CORRECTION_FACTOR`, the robot reliably calculates `z_grasp` down to the workspace floor (`Z_FLOOR = -63 mm`).
 
 ---
 
-### 🟢 [v3] เพิ่ม Donut Detection
+## Key Engineering Takeaways
 
-> เมื่อ PCA ใช้งานได้ดี เราก็เจอกรณีพิเศษ: **วัตถุทรงโดนัท** (วงกลมที่มีรูตรงกลาง)
->
-> **ปัญหา:**
-> - PCA มองโดนัทเป็น "วงกลมทั้งอัน" → ไม่มีแกนยาว-แกนสั้นชัดเจน
-> - ถ้าพยายามคีบทั้งอัน → gripper ต้องเปิดกว้างมาก (เกินขีดจำกัด)
->
-> **แนวคิดใหม่:**
-> - โดนัท **ไม่จำเป็นต้องมองเป็นชิ้นใหญ่ชิ้นเดียว**
-> - สามารถคีบที่ **ขอบ (edge)** ของโดนัทแทนได้
->
-> **วิธีแก้:**
-> - เพิ่มระบบ **Donut Detection** ที่ตรวจจับวัตถุทรงโดนัท
-> - ถ้าเป็นโดนัท → เปลี่ยนไปคีบที่ขอบแทน (ตามความหนาของขอบ)
->
-> **ผลลัพธ์:** ระบบครอบคลุมวัตถุทุกรูปทรงแล้ว
-
----
-
-### 🎯 สรุป Phase 1
-
-> **ระบบ Grasp ที่ดีที่สุด = PCA + Donut Detection**
->
-> ```
-> วัตถุทั่วไป → PCA → คีบด้านสั้น
-> วัตถุโดนัท → Donut Detection → คีบที่ขอบ
-> ```
->
-> ✅ ได้ระบบเลือกจุดจับที่สมบูรณ์แล้ว → พร้อมไปแก้ปัญหาถัดไป
-
----
-
-## PHASE 2: การหาวิธีวัด Depth ที่ดีที่สุด
-
-> เมื่อได้ระบบ Grasp ที่ดีแล้ว ปัญหาถัดไปคือ **"จะรู้ได้อย่างไรว่าต้องลง gripper ลึกแค่ไหน?"** นี่คือปัญหาการวัดความสูงของวัตถุ
-
----
-
-### 🔴 [v4] เริ่มต้นด้วย Depth AI (Depth Anything V2)
-
-> เราเลือกใช้ **Depth Anything V2** ซึ่งเป็น AI ที่ประมาณความลึกจากภาพกล้องตัวเดียว (Monocular Depth Estimation)
->
-> **ปัญหาที่เจอ (ร้ายแรงมาก):**
->
-> | ปัญหา | รายละเอียด |
-> |-------|------------|
-> | **แสงมีผลมากที่สุด** | แสงเปลี่ยนนิดเดียว ค่า depth เพี้ยนหมด |
-> | **Relative ไม่ใช่ Absolute** | ได้แค่ค่า "ใกล้กว่า-ไกลกว่า" ไม่ใช่ระยะจริงเป็น mm |
-> | **Calibrate ยากมาก** | ต้องหาค่า DEPTH_Z_SCALE ซึ่งไม่คงที่ในทุกพื้นที่ |
-> | **Scale Ambiguity** | วัตถุเล็กอยู่ใกล้ กับ วัตถุใหญ่อยู่ไกล → AI เห็นเหมือนกัน |
-> | **ไม่เสถียร** | Run ซ้ำๆ ได้ค่าต่างกันทุกครั้ง |
->
-> **ตัวอย่างสถานการณ์จริง:**
-> - เช้า: Calibrate เสร็จ → ใช้งานได้
-> - บ่าย: แสงเปลี่ยน → error ±15mm → หยิบไม่ถึง หรือ ชนวัตถุ
-> - ต้อง Calibrate ใหม่ทุกครั้งที่แสงเปลี่ยน → **ใช้งานจริงไม่ได้**
->
-> **ข้อสรุป:** Depth AI ไม่เหมาะสำหรับงานที่ต้องการความแม่นยำ
-
----
-
-### 🟢 [v5] เปลี่ยนมาใช้ LIDAR
-
-> เมื่อ Depth AI ใช้ไม่ได้ เราจึงเปลี่ยนมาใช้ **LIDAR (TF-Luna)** ซึ่งเป็นเซ็นเซอร์วัดระยะทางด้วยแสง IR
->
-> **ข้อดีของ LIDAR:**
->
-> | ข้อดี | รายละเอียด |
-> |-------|------------|
-> | **วัดค่าจริง (mm)** | ได้ระยะทางจริง ไม่ใช่ค่าประมาณ |
-> | **ไม่ขึ้นกับแสงภายนอก** | ใช้แสง IR ของตัวเอง |
-> | **แม่นยำสูง** | accuracy ±2mm |
-> | **เร็วมาก** | 250Hz sampling rate |
-> | **ไม่ต้อง Calibrate บ่อย** | ค่าคงที่ตลอดการใช้งาน |
->
-> **ผลการทดลอง:**
-> - วัดความสูงได้แม่นยำ ±2mm
-> - ทำงานได้ในทุกสภาพแสง
-> - ไม่ต้อง calibrate ใหม่ทุกวัน
->
-> **ข้อสรุป:** LIDAR คือคำตอบสำหรับการวัดความสูง
-
----
-
-### 🎯 สรุป Phase 2
-
-> **ระบบวัดความสูงที่ดีที่สุด = LIDAR**
->
-> ```
-> Depth AI → ❌ ไม่เสถียร, แสงมีผล
-> LIDAR → ✅ แม่นยำ, เสถียร, ใช้งานได้จริง
-> ```
->
-> ✅ ได้ระบบวัดความสูงที่สมบูรณ์แล้ว
-
----
-
-## FINAL: ผนวกรวมระบบ
-
-> เมื่อได้ทั้ง 2 ระบบที่ดีที่สุดแล้ว เราจึงนำมาผนวกกัน:
->
-> ```
-> ┌─────────────────────────────────────────────────────────────┐
-> │                  COMPLETE SYSTEM                            │
-> ├─────────────────────────────────────────────────────────────┤
-> │                                                             │
-> │  🎯 GRASP SELECTION (Phase 1)                               │
-> │     ├── PCA → วัตถุทั่วไป → คีบด้านสั้น                      │
-> │     └── Donut Detection → วัตถุโดนัท → คีบที่ขอบ            │
-> │                                                             │
-> │  📏 HEIGHT MEASUREMENT (Phase 2)                            │
-> │     └── LIDAR (TF-Luna) → วัดความสูงจริง (mm)               │
-> │                                                             │
-> │  🤖 ROBOT CONTROL                                           │
-> │     └── Dobot MG400 + Servo Gripper                        │
-> │                                                             │
-> └─────────────────────────────────────────────────────────────┘
-> ```
-
----
-
-## 📌 บทเรียนที่ได้
-
-| หัวข้อ | บทเรียน |
-|--------|--------|
-| **การพัฒนาแบบ Step-by-step** | แก้ปัญหาทีละอย่าง (Grasp ก่อน → Depth ทีหลัง) ทำให้ debug ง่าย |
-| **AI ไม่ใช่คำตอบเสมอ** | ถ้า Dataset/Setup ไม่ตรง → ผลลัพธ์ไม่ดี |
-| **วิธีคลาสสิกอาจดีกว่า** | PCA ง่ายกว่า เร็วกว่า และแม่นยำกว่า Grasp AI ในกรณีนี้ |
-| **เซ็นเซอร์จริง ชนะ AI** | LIDAR วัดค่าจริง ดีกว่า Depth AI ที่ประมาณค่า |
-| **กรณีพิเศษต้องมีวิธีพิเศษ** | Donut ใช้ PCA ไม่ได้ → ต้องมี detection แยก |
-
----
-
-## 🔄 แผนภาพสรุป
-
-```
-                    ┌─────────────────┐
-                    │  START PROJECT  │
-                    └────────┬────────┘
-                             │
-         ╔═══════════════════╧═══════════════════╗
-         ║         PHASE 1: GRASP SELECTION      ║
-         ╚═══════════════════╤═══════════════════╝
-                             │
-                    ┌────────▼────────┐
-                    │   Grasp AI      │
-                    │   (Deep Learn)  │
-                    └────────┬────────┘
-                             │ ❌ ไม่แม่น
-                             │   (มุมกล้อง, Gripper ไม่ตรง)
-                    ┌────────▼────────┐
-                    │   PCA Grasp     │
-                    └────────┬────────┘
-                             │ ✅ ดีมาก!
-                             │   (คีบด้านสั้นเหมือนมนุษย์)
-                    ┌────────▼────────┐
-                    │  + Donut Detect │
-                    └────────┬────────┘
-                             │ ✅ ครอบคลุมทุกรูปทรง
-                             │
-         ╔═══════════════════╧═══════════════════╗
-         ║  🎯 RESULT: PCA + Donut = Best Grasp  ║
-         ╚═══════════════════╤═══════════════════╝
-                             │
-         ╔═══════════════════╧═══════════════════╗
-         ║       PHASE 2: HEIGHT MEASUREMENT     ║
-         ╚═══════════════════╤═══════════════════╝
-                             │
-                    ┌────────▼────────┐
-                    │   Depth AI      │
-                    │ (Depth Anything)│
-                    └────────┬────────┘
-                             │ ❌ ไม่เสถียร
-                             │   (แสงมีผล, calibrate ยาก)
-                    ┌────────▼────────┐
-                    │     LIDAR       │
-                    │   (TF-Luna)     │
-                    └────────┬────────┘
-                             │ ✅ แม่นยำมาก!
-                             │   (วัดค่าจริง mm)
-                             │
-         ╔═══════════════════╧═══════════════════╗
-         ║    🎯 RESULT: LIDAR = Best Depth      ║
-         ╚═══════════════════╤═══════════════════╝
-                             │
-         ╔═══════════════════╧═══════════════════╗
-         ║           FINAL SYSTEM                ║
-         ║   PCA + Donut + LIDAR = Complete!     ║
-         ╚═══════════════════════════════════════╝
-```
-
----
-
-**Document Version:** 1.0  
-**Created:** December 2024  
-**Project:** Robotic Grasping System Evolution
+1. **Decouple Sub-Problems:** Solving 2D grasp geometry before 3D depth kept debugging isolated and fast.
+2. **Match Method Complexity to Constraints:** When object shapes are well-segmented in a controlled workspace, analytical PCA outperforms out-of-distribution deep learning in speed, explainability, and reliability.
+3. **Prefer Physical Metrology over Visual Estimation:** A dedicated millimeter ToF sensor beats monocular depth AI whenever physical contact precision (`~1-2 mm`) is required.
+4. **Handle Geometric Edge Cases Explicitly:** Detecting hollow objects via contour hierarchy unlocked a targeted radial strategy that generic bounding/PCA methods cannot solve alone.

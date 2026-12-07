@@ -1,3 +1,5 @@
-__pycache__
+__pycache__/
 PCA-based-Artificial-monograsp-system-for-DOBOT-MG400-main.zip
-.agent/
+desktop.ini
+.agent/
+.agents/

@@ -1,167 +1,91 @@
-# 🤖 v15 Auto-Pick System - Overview
+# System Overview
 
-## 📌 ภาพรวมระบบทั้งหมด
+> [Repository Home](../README.md) | [Next: Hardware Architecture](00-hardware-architecture.md)
 
-ระบบหยิบวัตถุอัตโนมัติ (Autonomous Pick-and-Place) ที่รวม Computer Vision, LIDAR Sensing และ Robotic Control
-
----
-
-## 📚 Workflow Documents
-
-| # | Document | Description | Link |
-|---|----------|-------------|------|
-| 1 | **System Overview** | ภาพรวมทั้งหมด (นี่) | นี่ |
-| 2 | **Hardware Architecture** | โครงสร้าง Hardware | `00-hardware-architecture.md` |
-| 3 | **Data Flow** | การไหลของข้อมูล | `01-data-flow.md` |
-| 4 | **Computer Vision Pipeline** | ขั้นตอน Image Processing | `02-computer-vision-pipeline.md` |
-| 5 | **Grasp Planning** | การวางแผนการหยิบ | `03-grasp-planning.md` |
-| 6 | **State Machine** | State Machine ของ Auto-Pick | `04-state-machine.md` |
-| 7 | **Robot Control** | การควบคุมหุ่นยนต์ | `05-robot-control.md` |
-| 8 | **Communication Protocol** | โปรโตคอลการสื่อสาร | `06-communication-protocol.md` |
-| 9 | **Calibration** | การ Calibrate ระบบ | `07-calibration.md` |
+The **v15 Auto-Pick System** is an autonomous pick-and-place architecture that combines 2D RGB computer vision, analytical grasp geometry (PCA and radial edge detection), and single-point Time-of-Flight LIDAR height sensing on a Dobot MG400 robot arm.
 
 ---
 
-## 🏗️ System Architecture
+## Documentation Map
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                           v15 AUTO-PICK SYSTEM                              │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  ┌─────────────┐    ┌─────────────┐    ┌─────────────┐    ┌─────────────┐  │
-│  │   SENSING   │    │  PROCESSING │    │  PLANNING   │    │  EXECUTION  │  │
-│  ├─────────────┤    ├─────────────┤    ├─────────────┤    ├─────────────┤  │
-│  │ • Camera    │───▶│ • Detection │───▶│ • Grasp     │───▶│ • Robot     │  │
-│  │ • LIDAR     │    │ • Tracking  │    │   Selection │    │   Motion    │  │
-│  │             │    │ • Height    │    │ • Path      │    │ • Gripper   │  │
-│  └─────────────┘    └─────────────┘    └─────────────┘    └─────────────┘  │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
+| # | Document | Scope |
+| :-: | :--- | :--- |
+| 1 | **System Overview** (this page) | High-level architecture, key specifications, timing summary |
+| 2 | [Hardware Architecture](00-hardware-architecture.md) | Physical topology, Dobot MG400, ESP32 + TF-Luna + Servo pinout, power |
+| 3 | [Data Flow](01-data-flow.md) | Data structures (`object`, `grasp`), Homography & angle transforms |
+| 4 | [Computer Vision Pipeline](02-computer-vision-pipeline.md) | HSV thresholding, morphology, contour hierarchy, donut classification |
+| 5 | [Grasp Planning](03-grasp-planning.md) | Solid PCA analysis, Donut radial method, fallback logic, scoring |
+| 6 | [State Machine](04-state-machine.md) | `AutoPickStateMachine` states, transitions, stability checks |
+| 7 | [Robot Control](05-robot-control.md) | `pick_v15()` 10-step motion sequence, Z calculation, gripper control |
+| 8 | [Communication Protocol](06-communication-protocol.md) | Dobot TCP/IP (`:29999`) and ESP32 Serial (`115200`) command specs |
+| 9 | [Calibration Guide](07-calibration.md) | 7-stage calibration workflow synced with `calibrate_for_v15.ipynb` |
 
 ---
 
-## 🔄 Main Operation Flow
+## End-to-End Architecture
 
 ```mermaid
 flowchart TB
-    subgraph INPUT["📷 INPUT"]
-        CAM[Camera Feed]
-        LIDAR[LIDAR Sensor]
+    subgraph SENSING["1. Sensing"]
+        CAM["USB Camera (640x480)"]
+        LIDAR["TF-Luna LIDAR (ESP32)"]
     end
-    
-    subgraph VISION["🔍 COMPUTER VISION"]
-        SEG[Color Segmentation]
-        MORPH[Morphology]
-        CONTOUR[Contour Detection]
-        DONUT[Donut Classification]
+
+    subgraph VISION["2. Computer Vision"]
+        SEG["HSV Thresholding & Morphology"]
+        CONT["Contour Hierarchy & Donut Check"]
     end
-    
-    subgraph STATE["⚙️ STATE MACHINE"]
-        IDLE[IDLE]
-        DETECT[DETECTED]
-        STABLE[STABLE]
-        COUNT[COUNTDOWN]
-        PICK[PICKING]
+
+    subgraph STATE["3. State Machine"]
+        SM["IDLE -> DETECTED -> STABLE -> COUNTDOWN -> PICKING -> COOLDOWN"]
     end
-    
-    subgraph GRASP["🎯 GRASP PLANNING"]
-        PCA[PCA Analysis]
-        RADIAL[Radial Method]
-        SELECT[Grasp Selection]
+
+    subgraph PLANNING["4. Grasp Planning"]
+        PCA["PCA Grasp (Solid)"]
+        RAD["Radial Edge Grasp (Donut)"]
     end
-    
-    subgraph ROBOT["🤖 ROBOT CONTROL"]
-        COORD[Coordinate Transform]
-        HEIGHT[Height Calculation]
-        MOTION[Motion Control]
-        GRIP[Gripper Control]
+
+    subgraph EXECUTION["5. Execution"]
+        TF["Homography + Angle Transform"]
+        ZCALC["Adaptive Z Calculation"]
+        ROBOT["Dobot MG400 + Servo Gripper"]
     end
-    
-    CAM --> SEG --> MORPH --> CONTOUR --> DONUT
-    DONUT --> IDLE --> DETECT --> STABLE --> COUNT --> PICK
-    DONUT --> PCA & RADIAL --> SELECT
-    LIDAR --> HEIGHT
-    SELECT --> COORD --> MOTION --> GRIP
-    HEIGHT --> MOTION
+
+    CAM --> SEG --> CONT
+    CONT --> SM
+    CONT --> PCA & RAD
+    PCA & RAD --> TF
+    LIDAR --> ZCALC
+    SM -->|"Trigger Pick"| ROBOT
+    TF --> ROBOT
+    ZCALC --> ROBOT
 ```
 
 ---
 
-## 📊 Key Specifications
+## Key Specifications
 
-| Component | Specification |
-|-----------|---------------|
-| Robot | Dobot MG400 (4-axis) |
-| Reach | 440mm |
-| Payload | 750g |
-| Camera | USB Webcam 640×480 |
-| LIDAR | VL53L0X (0-2000mm) |
-| Gripper | Servo-driven (0-54mm) |
-| Cycle Time | ~30s per pick |
-
----
-
-## ⏱️ Timing Parameters
-
-| Phase | Duration |
-|-------|----------|
-| Object Detection | Real-time |
-| Stability Check | 4.0 seconds |
-| Countdown | 3.0 seconds |
-| Pick Sequence | ~25 seconds |
-| Cooldown | 3.0 seconds |
-| **Total Cycle** | **~35 seconds** |
+| Subsystem | Specification |
+| :--- | :--- |
+| **Robot Arm** | Dobot MG400 (4-axis desktop, 440 mm reach, 750 g payload, +/-0.05 mm repeatability) |
+| **Camera** | Overhead USB Webcam, 640x480 BGR |
+| **Distance Sensor** | Benewake TF-Luna ToF LIDAR (UART2 @ 115200 baud, mm output) |
+| **Gripper** | Dual-servo parallel gripper (`0-54 mm` opening, `22-96 deg`) |
+| **Workspace Z Bounds** | `Z_FLOOR = -63 mm`, `Z_MEASURE = 120 mm`, `Z_SAFE = 150 mm` |
+| **Operating Modes** | `AUTO` (default, hands-free) and `MANUAL` (toggle with `A` key) |
 
 ---
 
-## 🎯 Supported Objects
+## Cycle Timing Summary
 
-| Type | Detection Method | Grasp Method |
-|------|------------------|--------------|
-| Solid Objects | HSV + Contour | PCA (minor axis) |
-| Donut/Ring | Hole Ratio + Circularity | Radial (4 positions) |
-| Dark Objects | Value threshold | Same as solid |
-
----
-
-## 📁 Project Structure
-
-```
-this_one_is_main_v13/
-├── 15_auto_pick_v15.ipynb      # 🎯 Main Application
-├── 14.1_best_use_donut_grasp_v14_1.ipynb  # Previous version
-├── homography_matrix.npy       # Calibration data
-├── ...
-│
-doc/
-├── 00-system-overview.md       # This file
-├── 00-hardware-architecture.md
-├── 01-data-flow.md
-├── 02-computer-vision-pipeline.md
-├── 03-grasp-planning.md
-├── 04-state-machine.md
-├── 05-robot-control.md
-├── 06-communication-protocol.md
-└── 07-calibration.md
-```
+| Phase | Duration | Reference |
+| :--- | :---: | :--- |
+| Vision Frame Processing | ~15–25 ms/frame | [Computer Vision Pipeline](02-computer-vision-pipeline.md) |
+| Stability Verification | 4.0 s | [State Machine](04-state-machine.md) |
+| Pre-Pick Countdown | 3.0 s | [State Machine](04-state-machine.md) |
+| Pick-and-Place Motion + LIDAR | ~25–32 s | [Robot Control](05-robot-control.md) |
+| Post-Pick Cooldown | 3.0 s | [State Machine](04-state-machine.md) |
 
 ---
 
-## 🚀 Quick Start
-
-1. **Hardware Setup**: Connect Robot, Camera, ESP32
-2. **Run Notebook**: Execute all cells in `15_auto_pick_v15.ipynb`
-3. **Place Object**: Put object in workspace
-4. **Wait**: 4s stable + 3s countdown
-5. **Auto Pick**: Robot picks automatically
-
----
-
-## 👥 System Modes
-
-| Mode | Description | Toggle |
-|------|-------------|--------|
-| **AUTO** | ตรวจจับและหยิบอัตโนมัติ | Default |
-| **MANUAL** | รอคำสั่งจากผู้ใช้ | Press `A` |
+> [Repository Home](../README.md) | [Next: Hardware Architecture](00-hardware-architecture.md)

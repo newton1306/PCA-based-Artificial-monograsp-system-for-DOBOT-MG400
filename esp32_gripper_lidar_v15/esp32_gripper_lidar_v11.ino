@@ -3,26 +3,26 @@
 
 // =================================================================
 // ESP32 Servo Gripper + TF-Luna LIDAR v11
-// สำหรับใช้กับ 11_lidar_grasp_v11.ipynb
+// Compatible with Auto-Pick v15 / LIDAR Grasp v11
 // =================================================================
 //
-// 🔌 WIRING TF-Luna V1.3 (6 สาย) → ESP32:
+// WIRING TF-Luna V1.3 (6-wire) -> ESP32:
 //
-//   ลำดับ  สี       Pin        ต่อกับ ESP32
-//   ─────────────────────────────────────────
-//     1    แดง      VIN        5V
-//     2    ดำ       RXD        GPIO17 (TX2)
-//     3    เหลือง   TXD        GPIO16 (RX2)
-//     4    เขียว    GND        GND
-//     5    น้ำเงิน  Mode       ลอยไว้ หรือ 3.3V (UART mode)
-//     6    ขาว      OUT        ไม่ต้องต่อ
+//   No.  Color    Pin        ESP32 Connection
+//   -----------------------------------------
+//    1   Red      VIN        5V
+//    2   Black    RXD        GPIO17 (TX2)
+//    3   Yellow   TXD        GPIO16 (RX2)
+//    4   Green    GND        GND
+//    5   Blue     Mode       Floating or 3.3V (UART mode)
+//    6   White    OUT        Not connected
 //
-// ⚠️ สำคัญ: สายน้ำเงิน (Mode) ต้องลอยไว้ หรือต่อ 3.3V
-//           ถ้าต่อ GND จะเป็น I2C mode และไม่ทำงาน!
+// IMPORTANT: Blue wire (Mode) must be left floating or tied to 3.3V.
+//            Connecting it to GND switches to I2C mode and will not work.
 //
-// 🔌 SERVO:
-//   Servo1 (นิ้วซ้าย)  → GPIO12
-//   Servo2 (นิ้วขวา)   → GPIO13
+// SERVO:
+//   Servo1 (Left finger)  -> GPIO12
+//   Servo2 (Right finger) -> GPIO13
 //
 // =================================================================
 
@@ -37,11 +37,11 @@ const int ANGLE_CLOSE = 96;
 int currentAngle = ANGLE_OPEN;
 
 // ==================== TF-LUNA LIDAR ====================
-// ดำ (RXD) → GPIO17 (ESP32 TX2)
-// เหลือง (TXD) → GPIO16 (ESP32 RX2)
+// Black (RXD)  -> GPIO17 (ESP32 TX2)
+// Yellow (TXD) -> GPIO16 (ESP32 RX2)
 
-#define LIDAR_RX 16  // ESP32 RX2 ← TF-Luna TXD (เหลือง)
-#define LIDAR_TX 17  // ESP32 TX2 → TF-Luna RXD (ดำ)
+#define LIDAR_RX 16  // ESP32 RX2 <- TF-Luna TXD (Yellow)
+#define LIDAR_TX 17  // ESP32 TX2 -> TF-Luna RXD (Black)
 
 HardwareSerial LidarSerial(2);
 

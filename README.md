@@ -1,354 +1,160 @@
-**🤖 PCA-based Artificial monograsp system for DOBOT MG400 (V15)**
+# PCA-Based Artificial Monograsp System for Dobot MG400
 
-Automated Object Grasping with LIDAR + Camera + Dobot MG400
-[![GitHub](https://img.shields.io/badge/GitHub-Repository-blue?logo=github)](https://github.com/newton1306/PCA-based-Artificial-monograsp-system-for-DOBOT-MG400/tree/main/)
+Autonomous vision-guided pick-and-place system combining **2D RGB Computer Vision (HSV + Morphology + PCA/Radial Grasp Planning)**, **TF-Luna Time-of-Flight LIDAR height sensing**, and a **Dobot MG400** 4-axis robot arm with an ESP32-controlled servo gripper.
 
-<img width="1587" height="2245" alt="pos" src="https://github.com/user-attachments/assets/feadc646-2681-4ef3-b11b-fa096047162a" />
+[![Release](https://img.shields.io/github/v/release/newton1306/PCA-based-Artificial-monograsp-system-for-DOBOT-MG400?label=Release&color=blue)](https://github.com/newton1306/PCA-based-Artificial-monograsp-system-for-DOBOT-MG400/releases)
+[![Robot](https://img.shields.io/badge/Robot-Dobot%20MG400-informational)](https://www.dobot-robots.com/products/desktop-four-axis/mg400.html)
+[![Vision](https://img.shields.io/badge/Vision-OpenCV%20%2B%20PCA-success)](doc/02-computer-vision-pipeline.md)
+[![Sensor](https://img.shields.io/badge/Sensor-TF--Luna%20LIDAR-orange)](doc/00-hardware-architecture.md)
+[![MCU](https://img.shields.io/badge/Controller-ESP32%20UART%2FPWM-lightgrey)](esp32_gripper_lidar_v15/esp32_gripper_lidar_v11.ino)
 
-## ✨ Overview
+<p align="center">
+  <img width="720" alt="Dobot MG400 PCA Monograsp System Overview" src="https://github.com/user-attachments/assets/feadc646-2681-4ef3-b11b-fa096047162a" />
+</p>
 
-A precision grasp detection system for the Dobot MG400 robot that uses **LIDAR** for accurate height measurement and **Camera** for position detection, enabling reliable object grasping even with challenging geometries.
+## Table of Contents
+
+- [Overview](#overview)
+- [Demo](#demo)
+- [Grasp Intelligence](#grasp-intelligence)
+- [Hardware Stack](#hardware-stack)
+- [Repository Structure](#repository-structure)
+- [Quick Start](#quick-start)
+- [Troubleshooting](#troubleshooting)
+- [Documentation Hub](#documentation-hub)
+
+---
+
+## Overview
+
+Instead of relying on heavy deep-learning grasp or monocular depth models that degrade under changing lighting and camera angles, this system uses deterministic geometry and real physical distance sensing:
+
+- **Universal Geometry Handling:** Automatically distinguishes **solid objects** from **donut/ring objects** (with inner holes) and applies a dedicated grasp strategy for each.
+- **Fast, Deterministic Vision:** Uses HSV saturation/darkness thresholding, morphology, and `RETR_CCOMP` contour hierarchy without requiring YOLO or GPU inference (~15–25 ms per frame).
+- **Real Millimeter Z-Sensing:** Uses a gripper-mounted **Benewake TF-Luna LIDAR** (100-sample median) for lighting-independent Z-height estimation.
+- **Collision-Safe Motion:** Approches and lifts vertically through a safe clearance plane (`Z_SAFE = 150 mm`) before descending to the computed grasp depth.
+- **Hands-Free State Machine:** Runs an automated `IDLE -> DETECTED (4s stability) -> COUNTDOWN (3s) -> PICKING -> COOLDOWN (3s)` loop with live OpenCV progress-ring feedback and manual toggle (`A`).
 
 ```mermaid
-flowchart TB
-    subgraph INPUT["📷 INPUT"]
-        CAM[Camera Feed]
-        LIDAR[LIDAR Sensor]
-    end
-    
-    subgraph VISION["🔍 COMPUTER VISION"]
-        SEG[Color Segmentation]
-        MORPH[Morphology]
-        CONTOUR[Contour Detection]
-        DONUT[Donut Classification]
-    end
-    
-    subgraph STATE["⚙️ STATE MACHINE"]
-        IDLE[IDLE]
-        DETECT[DETECTED]
-        STABLE[STABLE]
-        COUNT[COUNTDOWN]
-        PICK[PICKING]
-    end
-    
-    subgraph GRASP["🎯 GRASP PLANNING"]
-        PCA[PCA Analysis]
-        RADIAL[Radial Method]
-        SELECT[Grasp Selection]
-    end
-    
-    subgraph ROBOT["🤖 ROBOT CONTROL"]
-        COORD[Coordinate Transform]
-        HEIGHT[Height Calculation]
-        MOTION[Motion Control]
-        GRIP[Gripper Control]
-    end
-    
-    CAM --> SEG --> MORPH --> CONTOUR --> DONUT
-    DONUT --> IDLE --> DETECT --> STABLE --> COUNT --> PICK
-    DONUT --> PCA & RADIAL --> SELECT
-    LIDAR --> HEIGHT
-    SELECT --> COORD --> MOTION --> GRIP
-    HEIGHT --> MOTION
-```
-
-### 🎯 Key Capabilities
-
-- ✅ **Universal Grasping** - Handles both **solid objects** and **donut-shaped objects** (with holes)
-- ✅ **Intelligent Grasp Selection** - Uses PCA-based algorithm to determine optimal grip points
-- ✅ **No YOLO Required** - Fast Color + Edge Detection approach
-- ✅ **LIDAR Height Measurement** - More accurate than depth cameras
-- ✅ **Height-based Correction** - Adaptive Z-axis adjustment
-- ✅ **Self-contained** - Everything in a single notebook
-
----
-https://github.com/user-attachments/assets/179da8aa-e3a6-4142-b3bb-b2f6fadb9ea3](https://github.com/user-attachments/assets/179da8aa-e3a6-4142-b3bb-b2f6fadb9ea3
-
-> ⚠️ **Note on Speed:** The execution speed in this demo is **intentionally slowed down** for testing and safety validation purposes. This pacing does not reflect the actual processing speed of the algorithm or the mechanical limits of the MG400 robot.)
-
-## 🔍 Grasp Intelligence
-
-The system intelligently analyzes object geometry to determine the best grasp strategy:
-
-### Strategy 1: Solid Objects (PCA Method)
-
-```
-      Before PCA Analysis              After PCA Analysis              Gripper Approach
-      ┌─────────────────┐              ┌─────────────────┐              ┌─────────────────┐
-      │                 │              │    ↑ Minor      │              │   |  Gripper |  │
-      │   ████████████  │              │    │            │              │   |    ▼     |  │
-      │   ████████████  │     →        │    ●────────→   │      →       │   ████████████  │
-      │                 │              │   Major Axis    │              │   ████████████  │
-      │                 │              │                 │              │        ▲        │
-      └─────────────────┘              └─────────────────┘              └─────────────────┘
-      Detected Object                  PCA finds longest axis           Grips along major axis
-                                       for optimal stability
-```
-
-**Method**: Principal Component Analysis (PCA)
-- Calculates object's major and minor axes
-- Gripper aligns with **major axis** for maximum stability
-- Best for: Rectangular, elongated, or solid irregular shapes
-
-### Strategy 2: Donut/Ring Objects (Radial Method)
-
-```
-      Before Analysis                  After Analysis                   Gripper Approach
-      ┌─────────────────┐              ┌─────────────────┐              ┌─────────────────┐
-      │    ╭───────╮    │              │    ╭───────╮    │              │    ╭───▼───╮    │
-      │   ╱         ╲   │              │   ╱    ⭕   ╲   │              │   ╱         ╲   │
-      │  │     ○     │  │     →        │  │  ←──┼──→  │  │      →       │  │     ○     │  │
-      │   ╲         ╱   │              │   ╲  Center ╱   │              │   ╲    ▲    ╱   │
-      │    ╰───────╯    │              │    ╰───────╯    │              │    ╰───────╯    │
-      └─────────────────┘              └─────────────────┘              └─────────────────┘
-      Donut Detected                   Detects hole center              Grips across ring
-                                       & ring thickness                 thickness (radial)
-```
-
-**Method**: Radial Grasp Detection
-- Detects hollow center region (hole)
-- Calculates optimal **radial grip points** across ring
-- Avoids center hole interference
-- Best for: Donuts, rings, washers, hollow circular objects
-
-### Decision Process Visualization
-
-The system visualizes its grasp decision in real-time:
-
-```
-Original Image → Contour Detection → PCA Analysis → Grasp Point Selection
-     📷              🔍                  📐              ✋
-                                                        
-[Object]         [Edges]           [Orientation]    [Grip Position]
-```
-
-Each detected object shows:
-- **Green rectangle**: Object bounding box
-- **Red line**: Primary grasp axis (from PCA)
-- **Blue crosshair**: Calculated grip center point
-- **Angle overlay**: Gripper rotation angle
-
----
-
-## 🛠️ Hardware Requirements
-
-| Component | Details |
-|-----------|---------|
-| **Robot** | Dobot MG400 (TCP/IP: 192.168.1.6) |
-| **Camera** | USB Camera |
-| **LIDAR** | TF-Luna ToF Sensor via ESP32 (COM9) |
-| **Gripper** | Servo Gripper via ESP32 |
-
----
-
-## 📂 File Structure
-
-```
-├── 15_use_this_auto_pick_v15.ipynb       # ⭐ Main execution notebook
-├── calibrate_for_v15.ipynb               # Calibration notebook
-├── homography_matrix.npy                  # Camera-Robot transformation matrix
-├── esp32_gripper_lidar_v15/
-│   └── esp32_gripper_lidar_v15.ino       # ESP32 firmware
-└── doc/                                   # System workflow & architecture documentation
+flowchart LR
+    CAM["USB Camera (640x480)"] --> CV["HSV + Morphology + Contour Hierarchy"]
+    CV --> SM["Auto-Pick State Machine"]
+    CV --> GP["Grasp Planner (PCA / Radial)"]
+    LIDAR["TF-Luna LIDAR (ESP32)"] --> Z["Adaptive Z Calculation"]
+    GP --> TF["Homography + Angle Transform"]
+    SM -->|"Trigger Pick"| RC["Dobot MG400 + Servo Gripper"]
+    TF --> RC
+    Z --> RC
 ```
 
 ---
 
-## 🚀 Quick Start
+## Demo
 
-### 1. Install Dependencies
+Watch the autonomous pick-and-place demonstration on GitHub:
+
+- [Demo Video: Autonomous Solid & Donut Object Picking](https://github.com/user-attachments/assets/179da8aa-e3a6-4142-b3bb-b2f6fadb9ea3)
+
+> [!NOTE]
+> The execution speed in the demonstration video is **intentionally slowed down** with inter-command delays for testing and safety validation. It does not represent the algorithmic latency or the mechanical speed limit of the Dobot MG400.
+
+---
+
+## Grasp Intelligence
+
+The planner ([`DonutGraspSelector`](doc/03-grasp-planning.md)) inspects each detected contour and selects the optimal grip pose:
+
+| Object Class | Detection Criteria | Grasp Strategy | Gripper Orientation & Opening | Deep Dive |
+| :--- | :--- | :--- | :--- | :--- |
+| **Solid Object** | `hole_ratio` outside `[0.1, 0.7]` or `circularity < 0.5` | **PCA Method** (fallback: `minAreaRect`) | Jaws align perpendicular to the **major axis** (gripping across the narrow **minor axis**); pre-opens to max width (`54 mm`) | [Grasp Planning](doc/03-grasp-planning.md), [PCA Guide](PCA_explained.md) |
+| **Donut / Ring** | `0.1 <= hole_ratio <= 0.7` and `circularity >= 0.5` | **Radial Edge Method** | Evaluates 4 radial candidates (`0`, `90`, `180`, `270` deg); pre-opens precisely to ring thickness + margin (`+20 mm`) to avoid center-hole collision | [Grasp Planning](doc/03-grasp-planning.md) |
+
+---
+
+## Hardware Stack
+
+| Component | Model / Interface | Default Setting |
+| :--- | :--- | :--- |
+| **Robot Arm** | Dobot MG400 (4-axis, 440 mm reach, 750 g payload) | TCP/IP `192.168.1.6:29999` |
+| **Camera** | Overhead USB Webcam (`640x480`) | `CAMERA_ID = 2` |
+| **Distance Sensor** | Benewake TF-Luna ToF LIDAR | UART2 (`GPIO16` RX, `GPIO17` TX) via ESP32 |
+| **Gripper** | Dual-Servo Parallel Gripper (`0-54 mm` range) | PWM (`GPIO12`, `GPIO13`) via ESP32 (`COM9` @ `115200` baud) |
+
+Full wiring tables, pinouts, and mechanical offsets are documented in [Hardware Architecture](doc/00-hardware-architecture.md).
+
+---
+
+## Repository Structure
+
+| Path | Role |
+| :--- | :--- |
+| [`15_use_this_auto_pick_v15.ipynb`](15_use_this_auto_pick_v15.ipynb) | Main autonomous pick-and-place application (v15 pipeline) |
+| [`calibrate_for_v15.ipynb`](calibrate_for_v15.ipynb) | Interactive 7-step system calibration notebook |
+| [`homography_matrix.npy`](homography_matrix.npy) | Saved 3x3 pixel-to-robot homography matrix |
+| [`esp32_gripper_lidar_v15/esp32_gripper_lidar_v11.ino`](esp32_gripper_lidar_v15/esp32_gripper_lidar_v11.ino) | ESP32 firmware for servo gripper & TF-Luna LIDAR |
+| [`doc/`](doc/00-system-overview.md) | Modular architecture, CV, grasp, state machine, protocol & calibration guides |
+| [`PCA_explained.md`](PCA_explained.md) | Mathematical and visual explanation of PCA for robotic grasping |
+| [`problem_timeline.md`](problem_timeline.md) | Engineering evolution log: from deep learning to PCA + LIDAR |
+| [`CHANGELOG.md`](CHANGELOG.md) | Release history (`v1.0.0`, `v2.0.0`) |
+
+---
+
+## Quick Start
+
+### 1. Install Python Dependencies
 
 ```bash
-pip install opencv-python numpy pyserial
+pip install opencv-python numpy pyserial jupyter
 ```
 
-### 2. Initial Calibration
+### 2. Flash ESP32 Firmware & Verify Connections
 
-```bash
-jupyter notebook calibrate_for_v15.ipynb
-```
+1. Flash [`esp32_gripper_lidar_v15/esp32_gripper_lidar_v11.ino`](esp32_gripper_lidar_v15/esp32_gripper_lidar_v11.ino) to the ESP32 (`115200` baud). Leave the TF-Luna Mode (blue) wire floating or tied to `3.3V` for UART mode.
+2. Connect the Dobot MG400 over Ethernet (`192.168.1.6`), USB webcam, and ESP32 USB serial (`COM9`).
+3. Update `ROBOT_IP`, `ESP32_PORT`, and `CAMERA_ID` in the hardware configuration cell if your local setup differs.
 
-Run all cells to calibrate:
-1. **PIXELS_PER_MM** - Measure with ruler
-2. **HOMOGRAPHY_MATRIX** - 4-point camera-robot calibration
-3. **ROBOT_R_OFFSET** - Adjust gripper rotation
-4. **Z_FLOOR** - Floor height reference
-5. **LIDAR offsets** - X, Y, Physical, Correction
-6. **HEIGHT_CORRECTION_FACTOR** - Height-based adjustment
-7. **Gripper widths** - Measure gripper dimensions
+### 3. Calibrate the System
 
-Calibration results are saved to `homography_matrix.npy` and `calibration_values_v15.txt`.
+Run [`calibrate_for_v15.ipynb`](calibrate_for_v15.ipynb) step-by-step whenever camera placement or gripper mounting changes. It outputs [`homography_matrix.npy`](homography_matrix.npy) and `calibration_values_v13.txt` for copying constants into the main notebook. See [Calibration Guide](doc/07-calibration.md) for full details.
 
-### 3. Run Main System
+### 4. Run Auto-Pick
 
-```bash
-jupyter notebook 15_use_this_auto_pick_v15.ipynb
-```
+Open and execute all cells in [`15_use_this_auto_pick_v15.ipynb`](15_use_this_auto_pick_v15.ipynb).
+
+| Key | Action |
+| :---: | :--- |
+| `A` | Toggle `AUTO` / `MANUAL` mode |
+| `H` | Return robot to `HOME` position |
+| `R` | Reset state machine to `IDLE` |
+| `Q` | Quit and close camera/serial connections |
 
 ---
 
-## ⚙️ Configuration (v15)
+## Troubleshooting
 
-```python
-# Camera Calibration
-PIXELS_PER_MM = 2.7703
-
-# Robot R Rotation
-ROBOT_R_OFFSET = -25.55
-
-# Z Heights
-Z_FLOOR = -64
-Z_MEASURE = 120
-
-# LIDAR Configuration
-LIDAR_PHYSICAL_OFFSET = 60   # mm
-LIDAR_CORRECTION = -21       # mm
-LIDAR_X_OFFSET = 25.08
-LIDAR_Y_OFFSET = 20.71
-
-# Height-based Correction
-HEIGHT_CORRECTION_FACTOR = 0.115
-
-# Gripper
-GRIPPER_MAX_WIDTH_MM = 54
-GRIPPER_OPEN_MARGIN_MM = 5
-GRIPPER_GRIP_MARGIN_MM = 5
-
-# Detection (Color + Edge)
-MIN_OBJECT_AREA = 800
-MAX_OBJECT_AREA = 50000
-```
+| Symptom | Likely Cause | Recommended Action |
+| :--- | :--- | :--- |
+| Objects not detected | Area out of range or low contrast | Tune `MIN_OBJECT_AREA` / `MAX_OBJECT_AREA` or HSV thresholds (`S > 50`, `V < 80`); stabilize lighting |
+| Gripper descends too deep or stops high | Z offsets out of sync | Recalibrate `Z_FLOOR`, `LIDAR_CORRECTION`, and `HEIGHT_CORRECTION_FACTOR` in [Calibration Guide](doc/07-calibration.md) |
+| X/Y grasp position misses target | Camera shifted or misaligned | Re-run 4-point Homography and verify `LIDAR_X_OFFSET` / `LIDAR_Y_OFFSET` |
+| `LIDAR:ERR` on ESP32 startup | TF-Luna wired in I2C mode or loose UART | Verify blue `Mode` wire is floating/`3.3V` and `RX`/`TX` (`GPIO16`/`17`) are not swapped |
+| Poor grasp on donut objects | Hole ratio outside bounds or ring too wide | Verify `DONUT_HOLE_RATIO_MIN/MAX`, `DONUT_CIRCULARITY_MIN`, and `GRIPPER_MAX_WIDTH_MM` (`54 mm`) |
 
 ---
 
-## 📊 System Architecture
+## Documentation Hub
 
-```
-┌─────────────┐    ┌──────────────┐    ┌─────────────┐
-│   Camera    │───>│  Detection   │───>│ PCA Grasp   │
-│  (Color +   │    │ (Saturation  │    │  Analysis   │
-│   Edge)     │    │  + Edge)     │    │             │
-└─────────────┘    └──────────────┘    └──────┬──────┘
-                                              │
-                                              │ Grasp Point
-                                              │ + Angle
-                                              ▼
-┌─────────────┐    ┌──────────────┐    ┌─────────────┐
-│  Gripper    │<───│    Robot     │<───│   LIDAR     │
-│  Control    │    │  (MovJ/Z)    │    │  (Height)   │
-└─────────────┘    └──────────────┘    └─────────────┘
-```
-
-### Grasp Selection Algorithm
-
-1. **Object Detection**: Color saturation + Edge detection
-2. **Contour Analysis**: Extract object boundaries
-3. **PCA Computation**: Calculate principal axes
-4. **Geometry Check**: Detect solid vs donut-shaped objects
-5. **Grasp Point**: Select optimal grip center and orientation
-6. **Height Measurement**: LIDAR measures precise Z coordinate
-7. **Execution**: Robot moves to grasp with calculated parameters
-
-### LIDAR Z Calculation (v15)
-
-```python
-# Base height from LIDAR reading
-z_base = Z_MEASURE - lidar_reading + LIDAR_PHYSICAL_OFFSET
-
-# Apply LIDAR calibration correction
-z_corrected = z_base + LIDAR_CORRECTION
-
-# Height-based dynamic correction
-height_correction = estimated_height * HEIGHT_CORRECTION_FACTOR
-
-# Final grasp height
-z_grasp = z_corrected - height_correction
-```
-
----
-
-## 🎯 Grasp Strategy Examples
-
-### Example 1: Rectangular Block
-```
-Input: Solid rectangular object
-PCA Analysis: Major axis = 120mm, Minor axis = 40mm
-Decision: Grip along major axis for stability
-Gripper Angle: Aligned with major axis
-Result: ✅ Successful grasp
-```
-
-### Example 2: Donut Object
-```
-Input: Ring-shaped object with center hole
-PCA Analysis: Detects hollow center region
-Decision: Grip across ring thickness
-Gripper Angle: Perpendicular to ring axis
-Result: ✅ Successful grasp without interference
-```
-
----
-
-## 🔧 Troubleshooting
-
-### ❌ Objects not detected
-- Adjust `MIN_OBJECT_AREA` / `MAX_OBJECT_AREA` parameters
-- Ensure consistent lighting conditions
-- Check camera focus
-
-### ❌ Gripper descends too deep
-- Increase `HEIGHT_CORRECTION_FACTOR`
-- Verify `LIDAR_CORRECTION` value
-- Recalibrate Z_FLOOR
-
-### ❌ Gripper doesn't reach object
-- Decrease `HEIGHT_CORRECTION_FACTOR`
-- Check `LIDAR_PHYSICAL_OFFSET`
-- Verify LIDAR sensor connection
-
-### ❌ X,Y coordinates incorrect
-- Recalibrate `HOMOGRAPHY_MATRIX` using calibration notebook
-- Verify `LIDAR_X_OFFSET` / `LIDAR_Y_OFFSET`
-- Check camera mounting stability
-
-### ❌ Poor grasp on donut objects
-- Verify PCA algorithm is detecting hole correctly
-- Adjust gripper open/grip margins
-- Check object size vs gripper capacity
-
----
-
-## 📈 Version History
-
-| Version | Changes |
-|---------|---------|
-| v15 | ✅ Enhanced donut object detection, Improved grasp visualization |
-| v13 | Color+Edge Detection (No YOLO), Height-based Correction |
-| v12 | LIDAR correction factor implementation |
-| v11 | Basic LIDAR integration |
-| v10 | Hybrid Depth+LIDAR approach |
-
----
-
-## 🔗 Additional Resources
-
-- **GitHub Repository**: [PCA-based Artificial Monograsp System](https://github.com/newton1306/PCA-based-Artificial-monograsp-system-for-DOBOT-MG400/tree/main/)
-- **Robot Documentation**: [Dobot MG400](https://www.dobot-robots.com/products/desktop-four-axis/mg400.html)
-- **LIDAR Sensor**: TF-Luna ToF Distance Sensor
-- **Detection Method**: OpenCV Color + Edge Detection
-- **Grasp Algorithm**: PCA-based Orientation Analysis
-
----
-
-## 📝 Technical Credits
-
-- **Robot Platform**: Dobot MG400 Desktop Robot
-- **Sensor**: TF-Luna LIDAR ToF Sensor
-- **Computer Vision**: OpenCV (Color + Edge Detection)
-- **Grasp Planning**: Principal Component Analysis (PCA)
-- **Microcontroller**: ESP32 for LIDAR and Gripper control
-
----
-
-**Version**: 15.0 (Universal LIDAR Grasp - Solid & Donut Objects)  
-**Last Updated**: December 2025  
+| Document | Description |
+| :--- | :--- |
+| [System Overview](doc/00-system-overview.md) | Master architecture, specifications, cycle timing, and guide index |
+| [Hardware Architecture](doc/00-hardware-architecture.md) | Physical topology, Dobot MG400 specs, ESP32 pinout, gripper calibration table |
+| [Data Flow](doc/01-data-flow.md) | Pipeline payload schemas (`object`, `grasp`) and coordinate/angle transforms |
+| [Computer Vision Pipeline](doc/02-computer-vision-pipeline.md) | HSV segmentation, morphology, `RETR_CCOMP` contours, donut classification |
+| [Grasp Planning](doc/03-grasp-planning.md) | Solid PCA analysis, Donut radial method, fallback logic, and grasp scoring |
+| [State Machine](doc/04-state-machine.md) | `AutoPickStateMachine` states, transitions, stability tolerances, and overlays |
+| [Robot Control](doc/05-robot-control.md) | `pick_v15()` 10-step sequence, Z-height formulas, gripper control, error handling |
+| [Communication Protocol](doc/06-communication-protocol.md) | Dobot MG400 TCP/IP (`:29999`) and ESP32 Serial (`115200`) command specs |
+| [Calibration Guide](doc/07-calibration.md) | Complete 7-stage calibration workflow and verification checklist |
+| [PCA Explained](PCA_explained.md) | Intuitive and mathematical walkthrough of PCA for robotic grasping |
+| [Development Evolution](problem_timeline.md) | Engineering journey from Deep Learning (Grasp/Depth AI) to PCA + LIDAR |
+| [Changelog](CHANGELOG.md) | Version history and release notes (`v1.0.0` to `v2.0.0`) |

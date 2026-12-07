@@ -1,340 +1,96 @@
-# 🎯 Grasp Planning
+# Grasp Planning
 
-## 📌 Overview
+> [Previous: Computer Vision Pipeline](02-computer-vision-pipeline.md) | [Repository Home](../README.md) | [Next: State Machine](04-state-machine.md)
 
-การวิเคราะห์และเลือกจุดหยิบที่เหมาะสมสำหรับวัตถุแต่ละประเภท
+`DonutGraspSelector` computes the optimal 2D grip point, gripper rotation angle, opening width, and LIDAR sampling point based on whether the object is solid or hollow.
+
+For a beginner-friendly walkthrough of the linear algebra behind PCA, see [PCA Explained](../PCA_explained.md).
 
 ---
 
-## 🔀 Decision Flow
+## Strategy Selection Flow
 
 ```mermaid
 flowchart TB
-    OBJ[Object Detected]
-    
-    OBJ --> CHECK{is_donut?}
-    
-    CHECK -->|Yes| DONUT[Donut Analysis]
-    CHECK -->|No| SOLID[Solid Analysis]
-    
-    DONUT --> RADIAL[Radial Method]
-    SOLID --> PCA{Has enough points?}
-    
-    PCA -->|≥5 points| PCAM[PCA Method]
-    PCA -->|<5 points| FALL[Fallback Method]
-    
-    RADIAL --> GRASPS[4 Grasp Options]
-    PCAM --> GRASP1[1 Best Grasp]
-    FALL --> GRASP1
-    
-    GRASPS --> SELECT[Select Best]
-    GRASP1 --> SELECT
-    
-    SELECT --> OUTPUT[Grasp Data]
+    OBJ["Detected Object"] --> CHECK{"is_donut?"}
+    CHECK -->|"Yes"| DONUT["Radial Edge Method (_analyze_donut)"]
+    CHECK -->|"No"| PTS{"len(contour) >= 5?"}
+    PTS -->|"Yes"| PCA["PCA Method (_analyze_solid)"]
+    PTS -->|"No"| FALL["MinAreaRect Fallback (_fallback)"]
+    DONUT --> VALID_D{"0 < thickness <= 54 mm?"}
+    VALID_D -->|"Yes"| OUT_D["4 Radial Grasp Candidates"]
+    VALID_D -->|"No"| PCA
+    PCA --> VALID_P{"width <= 54 mm?"}
+    VALID_P -->|"Yes"| OUT_P["1 PCA-Solid Candidate"]
+    VALID_P -->|"No"| FALL
 ```
 
 ---
 
-## 📐 Method 1: PCA Analysis (Solid Objects)
+## Method 1: PCA Analysis (Solid Objects)
 
-### Principle
-ใช้ Principal Component Analysis หาแกนหลักของวัตถุ แล้วจับขวางแกนรอง (ด้านแคบที่สุด)
+PCA computes the principal axes of the convex hull contour points `(N x 2)`:
 
-### Algorithm
+1. Mean-center the contour points around their centroid $(\bar{x}, \bar{y})$.
+2. Compute the $2 \times 2$ covariance matrix `np.cov(pts_centered.T)` and solve for eigenvalues/eigenvectors (`np.linalg.eig`).
+3. Sort eigenvectors by descending eigenvalue so index `0` is the **major axis** (longest span) and index `1` is the **minor axis** (narrowest span).
+4. Set grasp angle perpendicular to the major axis (`angle + 90` deg), normalized into `[-90, 90]` deg, so the gripper jaws close across the **minor axis**.
+5. Measure grip width by projecting centered points onto `minor` and dividing by `PIXELS_PER_MM`.
+
 ```python
-def _analyze_solid(self, obj):
-    cnt = obj.get('contour')
-    
-    # 1. Get contour points
-    pts = cnt.reshape(-1, 2).astype(np.float64)
-    
-    # 2. Calculate centroid
-    mean = np.mean(pts, axis=0)
-    pts_centered = pts - mean
-    
-    # 3. Covariance matrix
-    cov = np.cov(pts_centered.T)
-    
-    # 4. Eigenvalue decomposition
-    eigenvalues, eigenvectors = np.linalg.eig(cov)
-    
-    # 5. Sort by eigenvalue (largest first)
-    idx = np.argsort(eigenvalues)[::-1]
-    eigenvectors = eigenvectors[:, idx]
-    
-    # 6. Extract axes
-    major = eigenvectors[:, 0]  # Long axis
-    minor = eigenvectors[:, 1]  # Short axis
-    
-    # 7. Calculate grasp angle (perpendicular to major axis)
-    angle = np.degrees(np.arctan2(major[1], major[0]))
-    grasp_angle = normalize(angle + 90)
-    
-    # 8. Calculate grip width (projection on minor axis)
-    proj = np.dot(pts_centered, minor)
-    width_mm = (np.max(proj) - np.min(proj)) / PIXELS_PER_MM
-```
-
-### Visual Explanation
-```
-                    Major Axis (eigenvector 1)
-                         ↗
-            ┌───────────────────────┐
-            │                       │
-            │     ╔═══════════╗     │ ← Minor Axis (eigenvector 2)
-            │     ║  OBJECT   ║     │   (Grasp direction)
-            │     ╚═══════════╝     │
-            │           ↑           │
-            │      Width (narrow)   │
-            └───────────────────────┘
-                       
-            Gripper grabs along MINOR axis
-            (narrowest dimension)
-```
-
-### Mathematical Details
-```
-Covariance Matrix:
-    ┌         ┐
-    │ Var(X)  Cov(X,Y) │
-C = │                   │
-    │ Cov(X,Y)  Var(Y) │
-    └         ┘
-
-Eigenvalue λ₁ > λ₂
-Eigenvector v₁ = Major axis (longest spread)
-Eigenvector v₂ = Minor axis (shortest spread)
-
-Grasp angle = atan2(v₁.y, v₁.x) + 90°
-Grip width = max(pts·v₂) - min(pts·v₂)
+angle = np.degrees(np.arctan2(major[1], major[0]))
+proj = np.dot(pts_centered, minor)
+width_mm = (np.max(proj) - np.min(proj)) / self.ppm
+grasp_angle = self._normalize(angle + 90)
 ```
 
 ---
 
-## 🍩 Method 2: Radial Method (Donut Objects)
+## Method 2: Radial Edge Method (Donut / Ring Objects)
 
-### Principle
-สำหรับวัตถุรูปโดนัท ต้องจับที่ขอบ (ring) โดยเปิด Gripper ให้พอดีความหนาของขอบ
+For hollow circular objects, gripping across the outer diameter exceeds gripper stroke or pinches empty air. Instead, `_analyze_donut()` targets the solid ring wall:
 
-### Algorithm
-```python
-def _analyze_donut(self, obj):
-    outer = obj.get('outer_contour')
-    hole = obj.get('hole_contour')
-    
-    # 1. Calculate centers
-    M_outer = cv2.moments(outer)
-    cx_outer = int(M_outer['m10'] / M_outer['m00'])
-    cy_outer = int(M_outer['m01'] / M_outer['m00'])
-    
-    # 2. Calculate radii
-    outer_rect = cv2.minAreaRect(outer)
-    hole_rect = cv2.minAreaRect(hole)
-    outer_radius = min(outer_rect[1]) / 2
-    hole_radius = min(hole_rect[1]) / 2
-    
-    # 3. Ring thickness
-    ring_thickness_px = outer_radius - hole_radius
-    ring_thickness_mm = ring_thickness_px / PIXELS_PER_MM
-    
-    # 4. Generate 4 grasp positions
-    grasp_radius = (outer_radius + hole_radius) / 2
-    
-    for angle_deg in [0, 90, 180, 270]:
-        angle_rad = np.radians(angle_deg)
-        
-        # Grasp point on ring center
-        gx = cx_outer + grasp_radius * np.cos(angle_rad)
-        gy = cy_outer + grasp_radius * np.sin(angle_rad)
-        
-        # Grasp angle = radial direction
-        grasp_angle = normalize(angle_deg)
-```
-
-### Visual Explanation
-```
-              270° (Top)
-                 │
-                 ▼
-         ┌───────────────┐
-        ╱   ╭─────────╮   ╲
-       │   ╱           ╲   │
- 180° ─│──│  ╭───────╮  │──│─ 0° (Right)
-(Left) │   ╲   (hole) ╱   │
-        ╲   ╰─────────╯   ╱
-         └───────────────┘
-                 ▲
-                 │
-              90° (Bottom)
-
-    Ring Thickness = Outer Radius - Hole Radius
-    
-    Grasp positions at 0°, 90°, 180°, 270°
-    Gripper opens RADIALLY (pointing at center)
-```
-
-### Grasp Positions Detail
-```
-Position: RIGHT (0°)
-          ┌───────────┐
-          │     ═══   │ ← Gripper
-          │    ╭───╮──│── opens horizontally
-          │    │ ○ │  │
-          │    ╰───╯  │
-          └───────────┘
-
-Position: BOTTOM (90°)
-          ┌───────────┐
-          │    ╭───╮  │
-          │    │ ○ │  │
-          │    ╰─║─╯  │ ← Gripper
-          │      ║    │   opens vertically
-          └───────────┘
-```
-
-### LIDAR Point Offset
-```python
-# LIDAR measures slightly toward outer edge
-lidar_offset = ring_thickness_px * 0.3
-lx = cx + (grasp_radius + lidar_offset) * cos(angle)
-ly = cy + (grasp_radius + lidar_offset) * sin(angle)
-```
+1. Compute the outer contour centroid `(cx_outer, cy_outer)` using image moments (`cv2.moments`).
+2. Estimate outer and inner radii from `cv2.minAreaRect()` (`min(w, h) / 2`) to obtain `ring_thickness_mm`.
+3. Set `grasp_radius = (outer_radius + hole_radius) / 2` (midline of the ring wall).
+4. Generate **4 radial candidates** at `0`, `90`, `180`, and `270` degrees (`Right`, `Bottom`, `Left`, `Top`):
+   - **Grip point `(gx, gy)`:** Located at `grasp_radius` along angle `theta`.
+   - **LIDAR sampling point `(lx, ly)`:** Shifted outward by `ring_thickness_px * 0.3` toward the solid rim to prevent the IR beam from hitting the center hole.
+   - **Scores:** `[1.0, 0.9, 0.8, 0.7]` in candidate order (state machine selects `grasps[0]`).
 
 ---
 
-## 📦 Method 3: Fallback (MinAreaRect)
+## Method 3: Fallback (`MinAreaRect`)
 
-### When Used
-- Contour has < 5 points (PCA requires ≥ 5)
-- PCA fails or gives invalid result
+Triggered when a contour has `< 5` points or PCA width exceeds `GRIPPER_MAX_WIDTH_MM` (`54 mm`):
 
-### Algorithm
-```python
-def _fallback(self, obj):
-    rect = obj.get('rect')
-    (cx, cy), (w, h), angle = rect
-    
-    # Grip along shorter dimension
-    grip_w = min(w, h) / PIXELS_PER_MM
-    grip_a = angle + 90 if w < h else angle
-    
-    return [{
-        'center': (cx, cy),
-        'width_mm': grip_w,
-        'camera_angle': normalize(grip_a),
-        'type': 'Rect-Fallback'
-    }]
-```
-
-### Visual
-```
-          angle
-            ↗
-    ┌──────────────┐
-    │              │ h
-    │   ┌──────┐   │
-    │   │ RECT │   │
-    │   └──────┘   │
-    │      w       │
-    └──────────────┘
-    
-    If w < h: grip along w-axis (angle + 90°)
-    If w ≥ h: grip along h-axis (angle)
-```
+- Uses `cv2.minAreaRect` dimensions `(w, h)` and box `angle`.
+- Selects the shorter side `min(w, h) / self.ppm` as `width_mm` and aligns `grip_a` across that narrow dimension (`score = 0.6`).
 
 ---
 
-## 🔢 Angle Normalization
+## Angle Normalization
+
+Because a two-finger parallel gripper is symmetric under `180`-degree rotation, `_normalize()` folds all grasp angles into `[-90, 90]` degrees to minimize wrist rotation:
 
 ```python
 def _normalize(self, a):
-    while a > 90: a -= 180
-    while a < -90: a += 180
+    while a > 90:
+        a -= 180
+    while a < -90:
+        a += 180
     return a
-
-# Examples:
-# 100° → -80°
-# -100° → 80°
-# 45° → 45°
-# 180° → 0°
-```
-
-### Why Normalize?
-```
-Gripper is symmetric, so:
-  0° and 180° are equivalent
- 45° and -135° are equivalent
-
-Valid range: -90° to +90°
 ```
 
 ---
 
-## 📊 Grasp Data Output
+## Gripper Pre-Opening Strategy
 
-```python
-grasp = {
-    'center': (gx, gy),           # Grasp point (pixels)
-    'lidar_point': (lx, ly),      # LIDAR point (pixels)
-    'width_mm': 25.4,             # Grip width (mm)
-    'camera_angle': 45.0,         # Angle in camera frame (deg)
-    'score': 1.0,                 # Confidence 0-1
-    'type': 'PCA-Solid',          # Method used
-    'position': 'Right',          # Only for donut
-    'is_donut_grasp': False       # Special handling flag
-}
-```
+| Object Type | Pre-Open Command | Purpose |
+| :--- | :--- | :--- |
+| **Solid (`PCA-Solid` / `Rect-Fallback`)** | `open_for_object(54 mm)` (clamped to `54 mm`) | Wide clearance to prevent colliding with object edges during vertical descent |
+| **Donut (`Donut-Edge`)** | `open_to_width(grip_w + GRIPPER_OPEN_MARGIN_MM + 15)` | Opens only enough to straddle the ring wall cleanly without hitting the opposite inner wall |
 
 ---
 
-## 🎚️ Gripper Pre-opening Strategy
-
-### Solid Objects
-```python
-# Open to maximum, then close to grip
-gripper.open_for_object(GRIPPER_MAX_WIDTH_MM)  # 54mm
-# After descending:
-gripper.grip_object(width - 8.5)  # Squeeze margin
-```
-
-### Donut Objects
-```python
-# Pre-open to ring thickness + margin
-pre_open_width = ring_thickness + 15 + 5  # Extra margin
-gripper.open_to_width(pre_open_width)
-# Fingers slide onto ring edge before closing
-```
-
-### Why Different?
-```
-SOLID: Large opening to avoid collision
-       ═══════════════
-          │ OBJ │
-       ═══════════════
-       
-DONUT: Precise opening to fit ring
-       ═══   ═══
-        ╲ ┌─┐ ╱
-         ╲│ │╱
-          ╲─╱ ← Ring edge slots between fingers
-```
-
----
-
-## 📈 Grasp Quality Scoring
-
-| Factor | Weight | Description |
-|--------|--------|-------------|
-| Position | 0.1 | 0°>90°>180°>270° for donut |
-| Width | - | Must be < GRIPPER_MAX (54mm) |
-| Method | Implicit | PCA > Fallback |
-
-```python
-# Donut scoring
-for i, angle in enumerate([0, 90, 180, 270]):
-    score = 1.0 - i * 0.1  # [1.0, 0.9, 0.8, 0.7]
-    
-# Solid scoring
-score = 1.0  # PCA method
-score = 0.6  # Fallback method
-```
+> [Previous: Computer Vision Pipeline](02-computer-vision-pipeline.md) | [Repository Home](../README.md) | [Next: State Machine](04-state-machine.md)

@@ -1,163 +1,98 @@
-# 📊 Data Flow
+# Data Flow & Transformations
 
-## 📌 Overview
+> [Previous: Hardware Architecture](00-hardware-architecture.md) | [Repository Home](../README.md) | [Next: Computer Vision Pipeline](02-computer-vision-pipeline.md)
 
-การไหลของข้อมูลในระบบ Auto-Pick v15
-
----
-
-## 🔄 Main Data Flow
-
-```
-┌──────────┐    ┌───────────┐    ┌──────────┐    ┌──────────┐
-│  INPUT   │───▶│ PROCESSING│───▶│ PLANNING │───▶│  OUTPUT  │
-│ Camera   │    │ Detection │    │ Grasp    │    │ Robot    │
-│ LIDAR    │    │ Tracking  │    │ Selection│    │ Gripper  │
-└──────────┘    └───────────┘    └──────────┘    └──────────┘
-```
+This document defines the runtime data payloads passed between subsystems and the coordinate/angle transformations connecting camera space to robot space.
 
 ---
 
-## 📸 Image Processing Flow
+## Pipeline Data Flow
 
-```
-RAW FRAME (BGR)
-     │
-     ▼
-HSV CONVERSION ────▶ Split: H, S, V
-     │
-     ├───▶ Saturation Mask (S > 50)
-     │
-     └───▶ Dark Mask (V < 80)
-              │
-              ▼
-         OR Combine
-              │
-              ▼
-      Morphology (Open/Close)
-              │
-              ▼
-       findContours
-              │
-              ▼
-       Object List
+```mermaid
+flowchart LR
+    RAW["BGR Frame (480x640x3)"] --> DET["ObjectDetectorV15"]
+    DET -->|"list of object dicts"| SM["AutoPickStateMachine"]
+    DET -->|"target object dict"| GP["DonutGraspSelector"]
+    GP -->|"grasp dict"| SM
+    SM -->|"action == 'PICK'"| PICK["pick_v15(obj, grasp)"]
+    PICK -->|"pixel_to_robot(cx, cy)"| H["Homography Matrix H (3x3)"]
+    PICK -->|"camera_angle_to_robot_r()"| R["Robot R Angle"]
+    PICK -->|"read_lidar(samples=100)"| Z["Z_grasp Calculation"]
+    H & R & Z --> CMD["Dobot MovJ + ESP32 Serial"]
 ```
 
 ---
 
-## 📦 Data Structures
+## Core Data Structures
 
-### Object
+### 1. Detected Object Payload (`ObjectDetectorV15.detect`)
+
 ```python
-object = {
-    'bbox': (x, y, w, h),      # Bounding box
-    'center': (cx, cy),         # Center (pixels)
-    'area': float,              # Area (pixels²)
-    'contour': np.array,        # Shape points
-    'is_donut': bool,           # Classification
-    'hole_ratio': float         # Hole/Total ratio
+obj = {
+    "bbox": (x, y, bw, bh),       # Axis-aligned bounding box (pixels)
+    "center": (int(cx), int(cy)), # MinAreaRect center (pixels)
+    "rect": rect,                 # cv2.minAreaRect(hull) tuple
+    "contour": hull,              # Convex hull points (Nx1x2)
+    "outer_contour": cnt,         # Raw outer contour points
+    "hole_contour": hole_contour, # Largest inner hole contour or None
+    "area": float,                # Convex hull area (pixels^2)
+    "is_donut": bool,             # True if hole_ratio and circularity match
+    "hole_ratio": float,          # hole_area / outer_area
 }
 ```
 
-### Grasp
+### 2. Grasp Candidate Payload (`DonutGraspSelector.analyze_object`)
+
 ```python
 grasp = {
-    'center': (gx, gy),         # Grasp point
-    'lidar_point': (lx, ly),    # LIDAR point
-    'width_mm': float,          # Grip width (mm)
-    'camera_angle': float,      # Angle (degrees)
-    'type': str,                # 'PCA-Solid'/'Donut-Edge'
-    'is_donut_grasp': bool
+    "center": (gx, gy),           # Target grip center in image coordinates (pixels)
+    "lidar_point": (lx, ly),      # Surface point to sample with LIDAR (pixels)
+    "width_mm": float,            # Estimated object/ring thickness (mm)
+    "camera_angle": float,        # Normalized angle in [-90, 90] (degrees)
+    "score": float,               # Candidate confidence in (0, 1.0]
+    "type": str,                  # "PCA-Solid", "Donut-Edge", or "Rect-Fallback"
+    "position": str,              # Donut only: "Right", "Bottom", "Left", or "Top"
+    "is_donut_grasp": bool,       # Enables radial pre-open handling
 }
 ```
 
 ---
 
-## 🔄 State Machine Flow
+## Coordinate & Angle Transformations
 
-```
-detected_objects ──▶ IDLE ──▶ DETECTED ──▶ STABLE ──▶ COUNTDOWN ──▶ PICKING
-                      │         │            │           │
-                      └─────────┴────────────┴───────────┘
-                              (reset on object lost)
-```
+### Pixel-to-Robot Homography (`2D XY`)
 
-| State | Input | Output |
-|-------|-------|--------|
-| IDLE | objects[] | "Scanning..." |
-| DETECTED | tracked_obj | progress 0-100% |
-| COUNTDOWN | time | "3...2...1..." |
-| PICKING | grasp | robot commands |
+Image pixel coordinates $(u, v)$ are mapped into Dobot workspace coordinates $(x_{\text{robot}}, y_{\text{robot}})$ in millimeters using the pre-calibrated $3 \times 3$ homography matrix $H$ loaded from `homography_matrix.npy`:
 
----
+$$
+\begin{bmatrix} x' \\ y' \\ w' \end{bmatrix} = H \begin{bmatrix} u \\ v \\ 1 \end{bmatrix}, \quad
+x_{\text{robot}} = \frac{x'}{w'}, \quad y_{\text{robot}} = \frac{y'}{w'}
+$$
 
-## 📐 Coordinate Transform
-
-```
-PIXEL (u, v)                    ROBOT (x, y)
-┌─────────────┐                 ┌─────────────┐
-│ Camera      │  Homography     │ Robot       │
-│ 640×480     │ ───────────────▶│ Workspace   │
-│ pixels      │    H (3×3)      │ mm          │
-└─────────────┘                 └─────────────┘
-
-robot_xy = H × [u, v, 1]ᵀ  (normalized)
-```
-
-### Angle Transform
 ```python
-robot_r = ROBOT_R_OFFSET - camera_angle
-#       = -25.55° - camera_angle
+def pixel_to_robot(self, u, v):
+    pt = np.array([u, v, 1], dtype=np.float32)
+    res = np.dot(self.H, pt)
+    return res[0] / res[2], res[1] / res[2]
 ```
+
+### Camera-to-Robot Wrist Rotation (`R`)
+
+The camera orientation relative to the Dobot `Tool(1)` frame is compensated by `ROBOT_R_OFFSET` (`-25.55 deg`):
+
+$$
+r_{\text{robot}} = \text{ROBOT\_R\_OFFSET} - \theta_{\text{camera}}
+$$
+
+```python
+def camera_angle_to_robot_r(self, camera_angle):
+    return self.r_offset - camera_angle
+```
+
+For detailed stage-by-stage logic, see:
+- **Segmentation & Donut Detection:** [Computer Vision Pipeline](02-computer-vision-pipeline.md)
+- **Z-Height & Gripper Width Mapping:** [Robot Control](05-robot-control.md)
 
 ---
 
-## 📏 Height Calculation
-
-```
-Z_MEASURE (120mm) ─────────── Robot position
-        │
-        │  ↕ lidar_dist
-        │
-        ▼
-   Object Top ─────────────── Calculated
-        │
-        │  ↕ object height
-        │
-Z_FLOOR (-64mm) ─────────── Ground
-
-z_grasp = Z_MEASURE - lidar_dist + OFFSET + CORRECTION
-```
-
----
-
-## 🦾 Gripper Control
-
-```
-Width (mm) ──▶ Interpolation ──▶ Angle (°) ──▶ Serial "G{angle}"
-   25mm    ──▶  [calibration]  ──▶   67°   ──▶    "G67\n"
-```
-
-| Width | Angle |
-|-------|-------|
-| 54mm | 22° |
-| 40mm | 50° |
-| 23mm | 70° |
-| 0mm | 96° |
-
----
-
-## 📡 Communication
-
-### Dobot (TCP/IP)
-```
-PC ──────▶ "MovJ(x,y,z,r)\n" ──────▶ Robot
-PC ◀────── "0,{},MovJ();"   ◀────── Robot
-```
-
-### ESP32 (Serial)
-```
-PC ──────▶ "G45\n"          ──────▶ ESP32 (Gripper)
-PC ──────▶ "L\n"            ──────▶ ESP32 (LIDAR)
-PC ◀────── "LIDAR:185\n"    ◀────── ESP32
-```
+> [Previous: Hardware Architecture](00-hardware-architecture.md) | [Repository Home](../README.md) | [Next: Computer Vision Pipeline](02-computer-vision-pipeline.md)
